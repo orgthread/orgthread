@@ -5,7 +5,7 @@
 
 use crate::envfile::{self, EnvFile, Place, Unused};
 use crate::screen::{BLUE, ORANGE, draw_panel, labelled, plain, wrap};
-use crate::settings::{self, ALL, Group, Setting};
+use crate::settings::{self, ALL, Group, Kind, Setting};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
@@ -61,8 +61,35 @@ pub fn problem_of(s: &Setting, source: &Source) -> Option<String> {
     }
 }
 
+/// True for a setting whose value is shown only in part: the public address,
+/// whose path guards the door. The screen and the check show its host and the
+/// length of its path, never the path.
+fn masked(s: &Setting) -> bool {
+    s.kind == Kind::PublicAddress
+}
+
+/// A public address as the screen and the check show it: the scheme and the
+/// host stay, the path goes, with its length, for example
+/// `https://notes.example.com/<secret path: 24 signs>`. The path guards the
+/// door, so it is never shown. An address with no path shows as it is.
+pub fn masked_address(value: &str) -> String {
+    let (scheme, rest) = match value.find("://") {
+        Some(i) => value.split_at(i + 3),
+        None => ("", value),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, path) = rest.split_at(end);
+    let path = path.strip_prefix('/').unwrap_or(path);
+    match path.chars().count() {
+        0 => value.to_string(),
+        1 => format!("{scheme}{host}/<secret path: 1 sign>"),
+        n => format!("{scheme}{host}/<secret path: {n} signs>"),
+    }
+}
+
 /// The value as the screen and the check show it, with no word on its
-/// source. A secret shows only as set or not set.
+/// source. A secret shows only as set or not set, and the public address
+/// without its path.
 pub fn value_text(s: &Setting, source: &Source) -> String {
     let value = match source {
         Source::Environment(value) => Some(value.to_string_lossy().into_owned()),
@@ -80,6 +107,7 @@ pub fn value_text(s: &Setting, source: &Source) -> String {
             .to_string()
         }
         Some(v) if v.is_empty() => "(empty)".to_string(),
+        Some(v) if masked(s) => masked_address(&v),
         Some(v) => v,
         None => s.default.to_string(),
     }
@@ -450,7 +478,9 @@ impl Config {
             self.mode = Mode::Choose(place.unwrap_or(0));
             return;
         }
-        let start = if s.secret {
+        // The edit of a secret or of the public address starts empty, so the
+        // old value never shows in the field.
+        let start = if s.secret || masked(s) {
             String::new()
         } else {
             self.file.value(s.name).unwrap_or_default().to_string()
@@ -470,6 +500,10 @@ impl Config {
             if s.secret {
                 self.mode = Mode::List;
                 return self.say("Nothing changed. d takes the secret away.", true);
+            }
+            if masked(s) && self.file.value(s.name).is_some() {
+                self.mode = Mode::List;
+                return self.say("Nothing changed. d takes the address away.", true);
             }
             self.mode = Mode::List;
             return self.reset();
@@ -765,9 +799,17 @@ impl Config {
             Mode::Edit(typed) => {
                 // A secret shows nothing while it is typed or pasted, not even
                 // its length: the field stays the same for every sign.
-                let shown = if s.secret { "" } else { typed.as_str() };
+                // The public address shows its host and the length of its
+                // path, as in the list.
+                let shown = if s.secret {
+                    String::new()
+                } else if masked(s) {
+                    masked_address(typed)
+                } else {
+                    typed.clone()
+                };
                 lines.extend(plain(&format!("> {shown}_"), width, bold));
-                if s.secret {
+                if s.secret || masked(s) {
                     "enter: keep  esc: back"
                 } else {
                     "enter: keep  esc: back  empty: default"
@@ -928,7 +970,7 @@ mod tests {
     use crate::screen::text_of;
     use crate::settings::{
         DENY, DROPBOX_API, DROPBOX_APP_KEY, DROPBOX_TOKEN, LISTEN_ANYWHERE, LOGIN_HASH, OWNER,
-        ROOT, STORAGE, UPLOAD_MB, VERSIONS,
+        PUBLIC_URL, ROOT, STORAGE, UPLOAD_MB, VERSIONS,
     };
     use ratatui::{Terminal, backend::TestBackend};
     use std::fs;
@@ -1284,6 +1326,115 @@ mod tests {
         c.key(KeyCode::Down, false);
         c.key(KeyCode::Esc, false);
         assert!(c.unsaved().is_empty());
+    }
+
+    /// An invented secret path of 40 signs, as the path of a door.
+    const DOOR_PATH: &str = "invented-door-path-0123456789abcdefghijk";
+    const DOOR_HOST: &str = "https://notes.example.com";
+
+    #[test]
+    fn the_public_address_shows_its_host_and_the_length_of_its_path() {
+        assert_eq!(DOOR_PATH.len(), 40);
+        let cases = [
+            (
+                format!("{DOOR_HOST}/{DOOR_PATH}"),
+                format!("{DOOR_HOST}/<secret path: 40 signs>"),
+            ),
+            (
+                format!("{DOOR_HOST}/{DOOR_PATH}/mcp?x=1#y"),
+                format!("{DOOR_HOST}/<secret path: 50 signs>"),
+            ),
+            (
+                format!("{DOOR_HOST}:8443/a"),
+                format!("{DOOR_HOST}:8443/<secret path: 1 sign>"),
+            ),
+            (
+                format!("{DOOR_HOST}?{DOOR_PATH}"),
+                format!("{DOOR_HOST}/<secret path: 41 signs>"),
+            ),
+            (
+                format!("notes.example.com/{DOOR_PATH}"),
+                "notes.example.com/<secret path: 40 signs>".to_string(),
+            ),
+            // No path: nothing to hide.
+            (DOOR_HOST.to_string(), DOOR_HOST.to_string()),
+            (format!("{DOOR_HOST}/"), format!("{DOOR_HOST}/")),
+            (String::new(), String::new()),
+        ];
+        for (value, shown) in cases {
+            assert_eq!(masked_address(&value), shown, "{value}");
+        }
+    }
+
+    /// The bug of 0.3.7: the screen and `config --check` showed the public
+    /// address in full, with the secret path that guards the door. Both doors
+    /// read it, and a device door has it in its own `.env`.
+    #[test]
+    fn the_screen_and_the_check_never_show_the_secret_path() {
+        let f = Folder::new("public-url");
+        let url = format!("{DOOR_HOST}/{DOOR_PATH}");
+        let line = format!("{PUBLIC_URL}={url}\n");
+        let masked = format!("{DOOR_HOST}/<secret path: 40 signs>");
+        for door in [String::new(), DROPBOX.to_string()] {
+            let text = format!("{door}{line}");
+            let file = EnvFile::parse(&text);
+            let (check_text, _) = check(&file, &[], Path::new("/invented/.env"));
+            assert!(!check_text.contains(DOOR_PATH), "{check_text}");
+            assert!(check_text.contains(&masked), "{check_text}");
+            let c = f.config(&text, &[]);
+            for width in [110, 40] {
+                let shown = screen(&c, width, 200);
+                assert!(!shown.contains("invented-door"), "{shown}");
+                // A narrow screen wraps the row, so look at the words only.
+                let words: String = shown.split_whitespace().filter(|w| *w != "│").collect();
+                assert!(words.contains("<secretpath:40signs>"), "{shown}");
+            }
+        }
+        // From the environment as well.
+        let env = [(PUBLIC_URL, url.as_str())];
+        let c = f.config("", &env);
+        let shown = screen(&c, 110, 200);
+        assert!(!shown.contains("invented-door"), "{shown}");
+        assert!(shown.contains(&masked), "{shown}");
+        let env: Vec<(String, OsString)> = vec![(PUBLIC_URL.into(), url.clone().into())];
+        let (check_text, _) = check(&EnvFile::parse(""), &env, Path::new("/invented/.env"));
+        assert!(!check_text.contains(DOOR_PATH), "{check_text}");
+        assert!(check_text.contains(&masked), "{check_text}");
+    }
+
+    /// The edit of the public address starts empty, its typing shows the
+    /// host and the length only, and an empty Enter keeps the address.
+    #[test]
+    fn the_edit_of_the_public_address_never_shows_its_path() {
+        let f = Folder::new("public-url-edit");
+        let url = format!("{DOOR_HOST}/{DOOR_PATH}");
+        let text = format!("{OWNER}=Ana\n{PUBLIC_URL}={url}\n");
+        let mut c = f.config(&text, &[]);
+        choose(&mut c, PUBLIC_URL);
+        c.key(KeyCode::Enter, false);
+        let shown = screen(&c, 110, 80);
+        assert!(shown.contains("> _"), "{shown}");
+        assert!(!shown.contains("invented-door"), "{shown}");
+        keys(&mut c, "https://new.example.com/new-invented-path");
+        let shown = screen(&c, 110, 80);
+        assert!(!shown.contains("new-invented-path"), "{shown}");
+        assert!(
+            shown.contains("https://new.example.com/<secret path: 17 signs>"),
+            "{shown}"
+        );
+        c.key(KeyCode::Esc, false);
+        // An empty Enter keeps the address, as for a secret.
+        choose(&mut c, PUBLIC_URL);
+        c.key(KeyCode::Enter, false);
+        c.key(KeyCode::Enter, false);
+        assert!(screen(&c, 110, 80).contains("Nothing changed"));
+        // A save of another setting leaves the line of the address as it is.
+        type_value(&mut c, OWNER, "Bea");
+        c.key(KeyCode::Char('s'), false);
+        let saved = f.env_text();
+        assert!(saved.contains(&format!("{PUBLIC_URL}={url}\n")), "{saved}");
+        assert!(saved.contains(&format!("{OWNER}=Bea")), "{saved}");
+        assert!(!f.log().contains(DOOR_PATH));
     }
 
     #[test]

@@ -67,7 +67,7 @@ A device door needs at least one of `ORGTHREAD_DEVICE_READ`, `ORGTHREAD_DEVICE_P
 
 Add the Dropbox settings of [settings.md](settings.md), as for the remote door. Do not set `ORGTHREAD_LOGIN_HASH`: a device door with a password refuses to start, as it then shares a folder with the other door. The other way round, `serve --http` without `--device` refuses to start where any of these six settings is set.
 
-`ORGTHREAD_PUBLIC_URL` is optional here. With a path in it, everything lives under that path, and any other path gets an empty 404, as on the remote door.
+`ORGTHREAD_PUBLIC_URL` is optional here. With a path in it, everything lives under that path, and any other path gets an empty 404, as on the remote door. `orgthread config` and `config --check` show its host and the length of the path, never the path.
 
 **3. Start it** on its own port, behind the same program for HTTPS as the remote door:
 

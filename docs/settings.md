@@ -23,13 +23,14 @@ A wrong value stops every command with code 2, wrong use, and the message names 
 - A hidden setting that is set stays in `.env`, untouched. One line at the bottom counts them, for example `2 Dropbox settings are set but not used with local`.
 - Every change happens in a popup over the list, with an orange border: the name, the help line, the value now and the default, the field, and the keys. A wrong value keeps the popup open and says why.
 - A secret shows only as `secret: set` or `secret: not set`. Enter replaces it. The typing shows nothing, not even its length. The old value is never shown, never logged and never listed.
+- `ORGTHREAD_PUBLIC_URL` shows its host and the length of its secret path, never the path, for example `https://notes.example.com/<secret path: 40 signs>`. The path guards the door, on the remote door and on a device door alike. Enter starts with an empty field, the typing shows the same mask, and an empty Enter keeps the address. `.env` keeps the full address.
 - A setting that the environment holds shows as `from the environment`, with the value in effect, and cannot be changed on the screen.
 - A line that names no setting of the list, such as a typo `ORGTHREAD_OWNR`, shows at the bottom as `not used`. Such lines and the comments stay in place.
 - `s` checks every value first: a wrong one saves nothing. If `.env` changed on the disk since the screen read it, it saves nothing either. Then it keeps the old file as `.env.before-config-<date>-<time>`, writes the new `.env` in one step, a temporary file and then a rename, and sets its rights to 600, so only the owner can read it. A new setting goes at the end. The log gets one line `configured` per changed setting, by `<owner> (config)`, with the name only, never the value.
 - The screen shows the restart command, and does not run it. On a server: `systemctl --user restart orgthread.service`. On a Mac, each command reads `.env` again, and the local MCP server of the desktop app needs a restart of the app.
 - The way back is the copy `.env.before-config-<date>-<time>`, by hand. The copies stay until you remove them.
 
-`orgthread config --check` lists the settings of this door in the order of the screen, with the value and where it comes from, and secrets as `set` or `not set`. It adds the line on hidden settings that are set, and a warning for each wrong one. It changes nothing and works without a terminal. It ends with code 2 when a value of this door is wrong, else 0.
+`orgthread config --check` lists the settings of this door in the order of the screen, with the value and where it comes from, secrets as `set` or `not set`, and `ORGTHREAD_PUBLIC_URL` with its path masked, as on the screen. It adds the line on hidden settings that are set, and a warning for each wrong one. It changes nothing and works without a terminal. It ends with code 2 when a value of this door is wrong, else 0.
 
 ## The list
 
@@ -84,7 +85,7 @@ The list holds all settings, of both doors. The doors: `local folder` is the doo
 
 | Setting | What it does | A right value | Default | Doors |
 |---|---|---|---|---|
-| `ORGTHREAD_PUBLIC_URL` | The public address of serve --http, with its secret path. | an address that starts with https:// | none, required by serve --http | both |
+| `ORGTHREAD_PUBLIC_URL` | The public address of serve --http, with its secret path. The screen and config --check show its host and the length of the path, never the path. | an address that starts with https:// | none, required by serve --http | both |
 | `ORGTHREAD_LOGINS` | The logins of a door over a restart: hashes of its tokens, no raw token and no text of a note. | a path, not empty | state/logins.json beside the program | both |
 | `ORGTHREAD_LISTEN_ANYWHERE` | yes: let serve --http listen on an address that others can reach, with no encryption. | yes or no | no: only 127.0.0.1, [::1] and localhost | both |
 
