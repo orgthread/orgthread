@@ -9,6 +9,7 @@
 //! The locks are small local files beside the program: a lock costs no web call.
 //! Between writers elsewhere, Dropbox's own version check decides.
 
+use crate::live::Change;
 use crate::settings;
 use crate::storage::{
     Copied, CopyError, Entry, Expect, Keep, Listing, LocalFolder, Moved, RemoveError, Removed,
@@ -308,6 +309,43 @@ fn deep_page_of(body: &[u8], depth: usize) -> io::Result<DeepPage> {
         .collect();
     let cursor = v["cursor"].as_str().unwrap_or_default().to_string();
     Ok((entries, cursor, v["has_more"].as_bool().unwrap_or(false)))
+}
+
+/// One file of a recursive `list_folder` answer, with its path from the listed
+/// folder. `None` for a folder, a deleted entry or an odd one.
+fn deep_file_of(v: &Value, depth: usize) -> Option<(String, Entry)> {
+    match deep_entry_of(v, depth)? {
+        (path, false) => Some((path, entry_of(v)?)),
+        _ => None,
+    }
+}
+
+/// One change of a `list_folder/continue` answer: a file that is new or
+/// changed, or a path that is gone, a file or a folder with all it held. A new
+/// folder says nothing yet, so it is `None`.
+fn change_of(v: &Value, depth: usize) -> Option<Change> {
+    if v[".tag"] == "deleted" {
+        let shown = v["path_display"].as_str()?;
+        let parts: Vec<&str> = shown.trim_start_matches('/').split('/').collect();
+        return (parts.len() > depth).then(|| Change::Gone(parts[depth..].join("/")));
+    }
+    deep_file_of(v, depth).map(|(path, entry)| Change::File(path, entry))
+}
+
+/// What a long poll says: whether a change waits, and how many seconds Dropbox
+/// asks to wait before the next poll.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Polled {
+    pub changes: bool,
+    pub backoff: Option<u64>,
+}
+
+fn polled_of(body: &[u8]) -> io::Result<Polled> {
+    let v: Value = serde_json::from_slice(body)?;
+    Ok(Polled {
+        changes: v["changes"].as_bool().unwrap_or(false),
+        backoff: v["backoff"].as_u64(),
+    })
 }
 
 /// Each file of the zip of `download_zip` that `keep` takes, with its path from
@@ -719,6 +757,105 @@ impl Dropbox {
     }
 }
 
+/// The feed of changes, for the catalog and the vectors: a bookmark, the
+/// changes after it, and the long poll that waits for the next one.
+impl Dropbox {
+    fn full_folder(folder: &str) -> String {
+        if folder.is_empty() {
+            String::new()
+        } else {
+            Self::file(folder)
+        }
+    }
+
+    fn depth(folder: &str) -> usize {
+        if folder.is_empty() {
+            0
+        } else {
+            folder.split('/').count()
+        }
+    }
+
+    /// The bookmark of now for `folder` and all below it. Nothing is listed.
+    pub fn latest_cursor(&self, folder: &str) -> io::Result<String> {
+        let arg = json!({ "path": Self::full_folder(folder), "recursive": true, "include_deleted": false });
+        let reply = self.rpc("list_folder/get_latest_cursor", &arg)?;
+        if reply.status != 200 {
+            return Err(refused(&reply));
+        }
+        let v: Value = serde_json::from_slice(&reply.body)?;
+        v["cursor"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| failure("Dropbox gave no cursor".to_string()))
+    }
+
+    /// The changes after `cursor` in `folder`, and the new bookmark. `None` when
+    /// Dropbox no longer knows the bookmark: then only a full compare is sure.
+    pub fn changes_since(
+        &self,
+        folder: &str,
+        cursor: &str,
+    ) -> io::Result<Option<(Vec<Change>, String)>> {
+        let depth = Self::depth(folder);
+        let mut cursor = cursor.to_string();
+        let mut changes = Vec::new();
+        loop {
+            let reply = self.rpc("list_folder/continue", &json!({ "cursor": cursor }))?;
+            if reply.status == 409 && summary(&reply.body).contains("reset") {
+                return Ok(None);
+            }
+            if reply.status != 200 {
+                return Err(refused(&reply));
+            }
+            let v: Value = serde_json::from_slice(&reply.body)?;
+            let entries = v["entries"]
+                .as_array()
+                .ok_or_else(|| failure("Dropbox gave no entries".to_string()))?;
+            changes.extend(entries.iter().filter_map(|e| change_of(e, depth)));
+            cursor = v["cursor"].as_str().unwrap_or(&cursor).to_string();
+            if !v["has_more"].as_bool().unwrap_or(false) {
+                return Ok(Some((changes, cursor)));
+            }
+        }
+    }
+
+    /// Waits up to `seconds`, and a little more, for a change after `cursor`.
+    /// This call takes no token, as Dropbox wants none here: the cursor is the
+    /// only key, and it gives no file.
+    pub fn longpoll(cursor: &str, seconds: u64) -> io::Result<Polled> {
+        let url = format!(
+            "{}/2/files/list_folder/longpoll",
+            settings::dropbox_notify()
+        );
+        let body = json!({ "cursor": cursor, "timeout": seconds }).to_string();
+        // Dropbox may add up to 90 seconds to the wait.
+        let most = (seconds + 120).to_string();
+        let output = Command::new("curl")
+            .args(["-sS", "-X", "POST", "--max-time", most.as_str()])
+            .args(["-w", "\n%{http_code}"])
+            .args(["-H", "Content-Type: application/json"])
+            .args(["--data-binary", body.as_str()])
+            .arg(url)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| failure(format!("could not start curl: {e}")))?;
+        if !output.status.success() {
+            let text = String::from_utf8_lossy(&output.stderr);
+            return Err(failure(format!("curl failed: {}", text.trim())));
+        }
+        let reply = split_reply(output.stdout, false)?;
+        match reply.status {
+            200 => polled_of(&reply.body),
+            409 if summary(&reply.body).contains("reset") => Ok(Polled {
+                changes: true,
+                backoff: None,
+            }),
+            _ => Err(refused(&reply)),
+        }
+    }
+}
+
 impl Dropbox {
     /// For the live check only: one `list_revisions` call with any limit, and
     /// its status with the error summary or the number of versions. It reads.
@@ -776,6 +913,47 @@ impl Storage for Dropbox {
             if !more {
                 return Ok(Walked::Done);
             }
+            reply = self.rpc("list_folder/continue", &json!({ "cursor": cursor }))?;
+        }
+    }
+
+    /// One recursive `list_folder` and its pages, with the size, the time and
+    /// the fingerprint of each file. No byte of a file comes.
+    fn files(
+        &self,
+        folder: &str,
+        keep: Keep,
+        found: &mut dyn FnMut(&str, &Entry),
+    ) -> io::Result<Walked> {
+        let depth = Self::depth(folder);
+        let arg = json!({ "path": Self::full_folder(folder), "recursive": true, "include_deleted": false });
+        let mut reply = self.rpc("list_folder", &arg)?;
+        if reply.status == 409 {
+            let text = summary(&reply.body);
+            if text.contains("not_found") {
+                return Ok(Walked::Missing);
+            }
+            if text.contains("not_folder") {
+                return Ok(Walked::NotFolder);
+            }
+        }
+        loop {
+            if reply.status != 200 {
+                return Err(refused(&reply));
+            }
+            let v: Value = serde_json::from_slice(&reply.body)?;
+            let entries = v["entries"]
+                .as_array()
+                .ok_or_else(|| failure("Dropbox gave no entries".to_string()))?;
+            for (inside, entry) in entries.iter().filter_map(|e| deep_file_of(e, depth)) {
+                if kept(&inside, false, keep) {
+                    found(&inside, &entry);
+                }
+            }
+            if !v["has_more"].as_bool().unwrap_or(false) {
+                return Ok(Walked::Done);
+            }
+            let cursor = v["cursor"].as_str().unwrap_or_default();
             reply = self.rpc("list_folder/continue", &json!({ "cursor": cursor }))?;
         }
     }

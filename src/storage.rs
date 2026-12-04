@@ -389,6 +389,23 @@ pub trait Storage {
         ))
     }
 
+    /// Each file under `folder`, at any depth, that `keep` takes, with its size,
+    /// its change time and, where the storage gives it, its fingerprint. The
+    /// path given to `found` is from `folder`. No byte of a file is read. A
+    /// folder that `keep` refuses is not entered.
+    fn files(
+        &self,
+        folder: &str,
+        keep: Keep,
+        found: &mut dyn FnMut(&str, &Entry),
+    ) -> io::Result<Walked> {
+        let _ = (folder, keep, found);
+        Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "this storage cannot walk a folder",
+        ))
+    }
+
     /// The bytes of each file under `folder`, at any depth, that `keep` takes, one
     /// file at a time. The path given to `found` is from `folder`. `limit` is the
     /// most bytes to hold: a storage that fetches the whole folder at once refuses
@@ -622,6 +639,28 @@ impl Storage for LocalFolder {
         if start == Walked::Done {
             self.walk(folder, keep, &mut |path, _, is_dir| {
                 found(path, is_dir);
+                Ok(())
+            })?;
+        }
+        Ok(start)
+    }
+
+    fn files(
+        &self,
+        folder: &str,
+        keep: Keep,
+        found: &mut dyn FnMut(&str, &Entry),
+    ) -> io::Result<Walked> {
+        let start = self.walk_start(folder)?;
+        if start == Walked::Done {
+            self.walk(folder, keep, &mut |path, full, is_dir| {
+                if is_dir {
+                    return Ok(());
+                }
+                let name = full.file_name().unwrap_or_default();
+                if let Some(entry) = self.entry(full, name) {
+                    found(path, &entry);
+                }
                 Ok(())
             })?;
         }
