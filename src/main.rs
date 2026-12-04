@@ -1,23 +1,29 @@
 use jiff::tz::TimeZone;
+use orgthread::catalog::{self, Rules};
 use orgthread::copy;
 use orgthread::delete;
 use orgthread::device;
 use orgthread::device_door::{self, DeviceDoor};
 use orgthread::door_log::{self, DoorLog};
 use orgthread::dropbox::Dropbox;
+use orgthread::embed::{Embedder, WebEmbedder};
 use orgthread::fingerprint::{Fingerprinter, fingerprint};
 use orgthread::list::{self, Options, Target};
+use orgthread::live::{DropboxFeed, Feed, Live, PollFeed, Setup};
 use orgthread::log;
 use orgthread::login::Login;
+use orgthread::meaning::{self, Question, Search};
 use orgthread::mv;
 use orgthread::patch::{self, Patch};
 use orgthread::reads::Reads;
+use orgthread::refresh::{self, Refresh};
 use orgthread::screen;
 use orgthread::search::{self, Query};
 use orgthread::serve;
 use orgthread::settings::{self, program_folder};
 use orgthread::stop;
 use orgthread::storage::{Expect, LocalFolder, Storage, new_folders, still_there};
+use orgthread::store::{Store, key};
 use orgthread::transfer;
 use orgthread::versions::Versions;
 use orgthread::write::{self, Outcome, Refusal, exit};
@@ -39,6 +45,8 @@ For an agent:
   orgthread patch <file> --who <name>            < only the changes, as JSON
   orgthread list <folder>...                     the size, time and name of each entry
   orgthread search <text> <folder> --who <name>  each line that holds the text, in a folder
+  orgthread meaning <question> --who <name>      the paragraphs closest in meaning, also in
+                                                 another language, with --folder <f> and --max <n>
   orgthread download <file> --who <name> --to <copy>
                                                  any file, also not text, as exact bytes
   orgthread upload <file> --who <name>           < any file, with the rules of write
@@ -75,6 +83,8 @@ For a person:
   orgthread serve [--http <address>]             the MCP tools, for a chat with no shell
   orgthread config                               the settings, on a screen
   orgthread config --check                       the settings, checked, as plain text
+  orgthread catalog                              one full refresh of the catalog and its vectors
+  orgthread catalog --compare <file> <file>      the rows that differ in two catalog files
 
 Options of write: --size <bytes> refuses text of any other length, so a cut-off
 pipe cannot replace a whole file.
@@ -269,6 +279,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         Some("patch") => cmd_patch(&args[1..]),
         Some("list" | "ls") => cmd_list(&args[1..]),
         Some("search") => cmd_search(&args[1..]),
+        Some("meaning") => cmd_meaning(&args[1..]),
+        Some("catalog") => cmd_catalog(&args[1..]),
         Some("download") => cmd_download(&args[1..]),
         Some("upload") => cmd_upload(&args[1..]),
         Some("delete") => cmd_delete(&args[1..]),
@@ -609,6 +621,317 @@ fn cmd_search(args: &[String]) -> Result<i32, String> {
         return Ok(exit::NOT_LOGGED);
     }
     Ok(0)
+}
+
+/// True when the limits of this door let it reach a path from the root: the
+/// same check as every command makes, as a yes or no.
+fn door_opens(path: &str, writing: bool) -> bool {
+    write::check_limits(
+        path,
+        writing,
+        &settings::allow(),
+        &settings::deny(),
+        &settings::read_only(),
+    )
+    .is_ok()
+}
+
+/// The SQLite file of the catalog and the vectors: `state/meaning.sqlite`
+/// beside the program, unless ORGTHREAD_MEANING_DB names another file.
+fn meaning_db_file() -> Result<PathBuf, String> {
+    match settings::meaning_db() {
+        Some(file) => Ok(file),
+        None => Ok(program_folder()?.join("state").join("meaning.sqlite")),
+    }
+}
+
+/// Says why a command failed, with code 1: a failure, not wrong use.
+fn failed(reason: String) -> Result<i32, String> {
+    say(reason);
+    Ok(exit::FAILED)
+}
+
+/// The rules of the catalog from the settings: what it leaves out, and which
+/// files hold the summaries.
+fn catalog_rules() -> Rules {
+    Rules::new(&settings::catalog_skip(), &settings::catalog_summary())
+}
+
+/// The folder of the catalog, or the reason there is none.
+fn catalog_folder_set() -> Result<String, String> {
+    settings::catalog_folder().ok_or_else(|| {
+        format!(
+            "{} is not set, so there is no catalog. Set it to a folder from the root, such as /notes",
+            settings::CATALOG_FOLDER
+        )
+    })
+}
+
+struct MeaningArgs {
+    question: Question,
+    who: String,
+}
+
+fn parse_meaning(args: &[String]) -> Result<MeaningArgs, String> {
+    let mut words = Vec::new();
+    let mut who = None;
+    let mut folder = None;
+    let mut max = meaning::MAX;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--" => words.extend(rest.by_ref().cloned()),
+            "--who" => who = Some(rest.next().ok_or("--who needs a name")?.clone()),
+            "--folder" => folder = Some(rest.next().ok_or("--folder needs a folder")?.clone()),
+            "--max" => {
+                let most = meaning::MOST;
+                let wrong = || format!("--max needs a number from 1 to {most}");
+                let value = rest.next().ok_or_else(wrong)?;
+                max = match value.parse::<usize>() {
+                    Ok(n) if (1..=most).contains(&n) => n,
+                    _ => return Err(wrong()),
+                };
+            }
+            other if other.starts_with("--") => return Err(format!("there is no option {other}")),
+            other => words.push(other.to_string()),
+        }
+    }
+    // The messages never repeat the question: it can be health data.
+    let [text] = <[String; 1]>::try_from(words)
+        .map_err(|_| "meaning needs one question, in quotes".to_string())?;
+    if text.trim().is_empty() {
+        return Err("meaning needs a question that is not empty".into());
+    }
+    if text.chars().count() > meaning::LONGEST {
+        return Err(format!(
+            "meaning needs a question of at most {} characters",
+            meaning::LONGEST
+        ));
+    }
+    let who = checked_who(who)?;
+    Ok(MeaningArgs {
+        question: Question { text, folder, max },
+        who,
+    })
+}
+
+/// The paragraphs closest in meaning to a question. The log line names the
+/// folder and the number of files in the answer, never the question.
+fn cmd_meaning(args: &[String]) -> Result<i32, String> {
+    let MeaningArgs { mut question, who } = parse_meaning(args)?;
+    let settings = Settings::load()?;
+    let Some(url) = settings::embed_url() else {
+        say(format!(
+            "search by meaning is off: {} is not set",
+            settings::EMBED_URL
+        ));
+        return Ok(exit::USAGE);
+    };
+    let folder = match catalog_folder_set() {
+        Ok(folder) => folder,
+        Err(reason) => {
+            say(reason);
+            return Ok(exit::USAGE);
+        }
+    };
+    if let Some(given) = question.folder.take() {
+        match settings.folder_of(&given) {
+            Ok(path) => question.folder = Some(path),
+            Err((code, reason)) => {
+                say(reason);
+                return Ok(code);
+            }
+        }
+    }
+    let store = match Store::open(&meaning_db_file()?) {
+        Ok(store) => store,
+        Err(reason) => return failed(reason),
+    };
+    let rules = catalog_rules();
+    let model = settings::embed_model();
+    let search = Search {
+        store: &store,
+        folder: &folder,
+        rules: &rules,
+        open: &door_opens,
+        model: &model,
+        zone: TimeZone::system(),
+    };
+    let key = settings::embed_key();
+    let make = |model: &str| Box::new(WebEmbedder::new(&url, model, &key)) as Box<dyn Embedder>;
+    let found = match search.answer(&question, &make, jiff::Timestamp::now()) {
+        Ok(found) => found,
+        Err((code, reason)) => {
+            say(reason);
+            return Ok(code);
+        }
+    };
+    let mut out = io::stdout();
+    if let Err(e) = out
+        .write_all(found.text.as_bytes())
+        .and_then(|()| out.flush())
+    {
+        say(format!("could not hand over the hits: {e}"));
+        return Ok(exit::FAILED);
+    }
+    let named = format!("/{}", question.folder.as_deref().unwrap_or(&folder));
+    let now = log::utc_now();
+    let files = found.files.to_string();
+    let line = log::line(&[&now, "searched-meaning", &named, &who, "", "", &files]);
+    if let Err(e) = log::append(&settings.log, &line) {
+        say(format!(
+            "the log line failed, {}: {e}. The line: {line}",
+            settings.log.display()
+        ));
+        return Ok(exit::NOT_LOGGED);
+    }
+    Ok(0)
+}
+
+/// One full refresh of the catalog now, or with --compare, the differences of
+/// two catalog files, such as the one of build_index.py and the plain copy.
+fn cmd_catalog(args: &[String]) -> Result<i32, String> {
+    let settings = Settings::load()?;
+    match args {
+        [] => {}
+        [flag, a, b] if flag == "--compare" => return compare_catalogs(&settings, a, b),
+        _ => return Err("catalog takes nothing, or --compare <file> <file>".into()),
+    }
+    let folder = match catalog_folder_set() {
+        Ok(folder) => folder,
+        Err(reason) => {
+            say(reason);
+            return Ok(exit::USAGE);
+        }
+    };
+    let store = match Store::open(&meaning_db_file()?) {
+        Ok(store) => store,
+        Err(reason) => return failed(reason),
+    };
+    let storage = settings.storage()?;
+    let embedder = WebEmbedder::from_settings(&settings::embed_model());
+    let refresh = Refresh {
+        storage: storage.as_ref(),
+        store: &store,
+        folder,
+        rules: catalog_rules(),
+        open: &door_opens,
+        embedder: embedder.as_ref().map(|e| e as &dyn Embedder),
+        copy: settings::catalog_file(),
+        log: Some(settings.log.clone()),
+    };
+    let now = jiff::Timestamp::now();
+    let built = now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let counts = match refresh.full_compare(&built) {
+        Ok(counts) => counts,
+        Err(reason) => return failed(reason),
+    };
+    if let Err(reason) = store.set_meta(key::AS_OF, &now.as_second().to_string()) {
+        return failed(reason);
+    }
+    println!("full compare: {}", counts.line());
+    Ok(if counts.failed > 0 { exit::FAILED } else { 0 })
+}
+
+/// The differences of two catalog files, one line each. Exit code 4 when
+/// they differ, so a daily check can see it.
+fn compare_catalogs(settings: &Settings, a: &str, b: &str) -> Result<i32, String> {
+    let read = |given: &str| -> Result<String, (i32, String)> {
+        let path = settings.path_of(given).map_err(|e| (exit::USAGE, e))?;
+        settings
+            .limits(&path, false)
+            .map_err(|e| (exit::USAGE, e))?;
+        let storage = settings.storage().map_err(|e| (exit::FAILED, e))?;
+        match storage.read(&path) {
+            Ok(Some(bytes)) => {
+                String::from_utf8(bytes).map_err(|_| (exit::USAGE, format!("{given} is not text")))
+            }
+            Ok(None) => Err((exit::MISSING, format!("there is no file {given}"))),
+            Err(e) => Err((exit::FAILED, format!("could not read {given}: {e}"))),
+        }
+    };
+    let texts = read(a).and_then(|ta| read(b).map(|tb| (ta, tb)));
+    let (ta, tb) = match texts {
+        Ok(texts) => texts,
+        Err((code, reason)) => {
+            say(reason);
+            return Ok(code);
+        }
+    };
+    let lines = match catalog::compare(&ta, &tb, a, b) {
+        Ok(lines) => lines,
+        Err(reason) => {
+            say(reason);
+            return Ok(exit::USAGE);
+        }
+    };
+    for line in &lines {
+        println!("{line}");
+    }
+    if lines.is_empty() {
+        println!("the same: {a} and {b}");
+        return Ok(0);
+    }
+    Ok(exit::CHANGED)
+}
+
+/// Starts the live loop of the catalog beside the remote door, when the
+/// settings name a catalog folder. First, and before the door answers, the
+/// rows of every path that the limits or the rules close now are deleted.
+fn start_catalog_loop(settings: &Settings) -> Result<(), String> {
+    let Some(folder) = settings::catalog_folder() else {
+        return Ok(());
+    };
+    let file = meaning_db_file()?;
+    let store = Store::open(&file)?;
+    let removed = refresh::prune(&store, &folder, &catalog_rules(), &door_opens)?;
+    if removed > 0 {
+        eprintln!("orgthread catalog: removed the rows of {removed} closed paths");
+    }
+    drop(store);
+    let dropbox = settings.dropbox;
+    let (root, locks, log) = (
+        settings.root.clone(),
+        settings.locks.clone(),
+        settings.log.clone(),
+    );
+    std::thread::spawn(move || {
+        let store = match Store::open(&file) {
+            Ok(store) => store,
+            Err(e) => return eprintln!("orgthread catalog: stopped: {e}"),
+        };
+        let storage_locks = locks.clone();
+        let storage = move || -> Result<Box<dyn Storage>, String> {
+            if dropbox {
+                Ok(Box::new(Dropbox::new(&storage_locks)?))
+            } else {
+                Ok(Box::new(LocalFolder::new(&root, &storage_locks)))
+            }
+        };
+        let embedder = WebEmbedder::from_settings(&settings::embed_model());
+        let feed: Box<dyn Feed> = if dropbox {
+            let folder = folder.clone();
+            Box::new(DropboxFeed {
+                folder,
+                connect: Box::new(move || Dropbox::new(&locks)),
+            })
+        } else {
+            Box::new(PollFeed)
+        };
+        let setup = Setup {
+            storage: &storage,
+            store: &store,
+            folder,
+            rules: catalog_rules(),
+            open: &door_opens,
+            embedder: embedder.as_ref().map(|e| e as &dyn Embedder),
+            copy: settings::catalog_file(),
+            log: Some(log),
+            zone: TimeZone::system(),
+        };
+        Live::new(setup, feed.as_ref()).run();
+    });
+    Ok(())
 }
 
 /// The exact text, and a note of what this name read, from one single read.
@@ -1120,6 +1443,7 @@ fn cmd_serve(args: &[String]) -> Result<i32, String> {
             let logins = logins_file()?;
             let log = DoorLog::new(&door_log_folder()?);
             let login = Login::with_file(&base, &hash, &logins).with_log(log);
+            start_catalog_loop(&Settings::load()?)?;
             serve::run_http(&addresses, &login, &exe)
         }
         [flag, address, device] if flag == "--http" && device == "--device" => {

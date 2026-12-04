@@ -35,13 +35,17 @@ The device door offers only `list`, `read` and `patch`, with no `who`, and `list
 | | `names` | Optional: `true` matches only the names of files and folders. The default is `false` |
 | | `max` | Optional: the most hits to show, from 1 to 1000. The default is 100. A number in text, such as `"20"`, works too |
 | | `all` | Optional: `true` also searches the names that start with a dot. The default is `false` |
+| `meaning` | `question` | The question or the topic, in any language. Remote server only, with an embedder set |
+| | `who` | The name of this chat, the same one each time |
+| | `folder` | Optional: only this folder and its folders. The default is the whole catalog |
+| | `max` | Optional: the most hits to show, from 1 to 50. The default is 10. A number in text works too |
 | `download` | `files` | A list of 1 to 25 full paths of files. Remote server only |
 | | `who` | The name of this chat, the same one each time |
 | `upload` | `files` | A list of 1 to 25 full paths, where the files will go. Remote server only |
 | | `who` | The name of this chat, the same one each time |
 | `version` | | No fields |
 
-The fields of `read` and `write` are all required, `file` and `who` of `patch` and `delete`, `pairs` and `who` of `copy` and `move`, with `from` and `to` in each pair, and `text`, `folder` and `who` of `search`. With the local folder, `file` and each folder must lie inside `ORGTHREAD_ROOT`. With Dropbox, they start at the root of the Dropbox: `/org/a.md`, or `org/a.md` as the log and `orgthread watch` show it. Both name the same file. A list may name the root itself: `/`.
+The fields of `read` and `write` are all required, `file` and `who` of `patch` and `delete`, `pairs` and `who` of `copy` and `move`, with `from` and `to` in each pair, `text`, `folder` and `who` of `search`, and `question` and `who` of `meaning`. With the local folder, `file` and each folder must lie inside `ORGTHREAD_ROOT`. With Dropbox, they start at the root of the Dropbox: `/org/a.md`, or `org/a.md` as the log and `orgthread watch` show it. Both name the same file. A list may name the root itself: `/`.
 
 `read` gives the exact text of the file, and notes what this name read.
 
@@ -110,6 +114,16 @@ A list notes nothing, so it needs no `who`.
 - With a local folder, each file is read at the time of the search. A file above `ORGTHREAD_SEARCH_MB`, 25 MB by default, is skipped.
 - With Dropbox, a content search fetches the folder as one zip, with one call. The zip stays in the memory of that one command for the time of the search, and never goes to the disk. A zip above `ORGTHREAD_SEARCH_MB` is refused with code 2: search a smaller folder. A content search of a folder that holds a closed path, such as `/`, is refused with code 2 too, as the zip would bring the closed files into memory. A rule with `!` closes nothing, so it does not count: the folder that it opens can be searched, unless a closing rule lies inside it. With `names`, the server lists the folder and fetches no file, so that works for such a folder.
 - The log gets one line `searched`, with the folder, the name of the chat, and the number of files with a hit in the size field. The search text and the hits never go to the log or to any file, as a search text can be health data. They go only to the chat that asked.
+
+`meaning` finds the paragraphs closest in meaning to a question. Only the remote server gives it, and only when the owner set `ORGTHREAD_EMBED_URL` and `ORGTHREAD_CATALOG_FOLDER`. The local server never gives it. How it works and how to turn it on is in [meaning.md](meaning.md).
+
+- A hit is two lines: the score, the path and the heading above the paragraph, then the start of the paragraph, up to 300 characters. A score near 1 means very close.
+- A question in another language finds the notes too: a question in German finds an English note on the same topic.
+- An answer shows 10 hits, or up to `max`, at most 50. No hit is no refusal: the answer is `no hits in` and the folder.
+- The last line says how fresh the vectors are: `vectors as of 15:42`, with the date when it is not today. A note saved after that time is not in the answer yet.
+- Closed paths stay out. Each hit is checked again against the limits of today before it shows. A folder that is closed, or outside the folder of the catalog, is refused with code 2.
+- For an exact word, use `search`. `meaning` finds the topic, not the letters.
+- The log gets one line `searched-meaning`, with the folder, the name of the chat, and the number of files in the answer. The question never goes to the log, as it can be health data. It goes to the embedder, as it must become a vector.
 
 `delete` removes one file, and only the version that this name saw:
 
@@ -364,6 +378,31 @@ The log got one line for each search, with no text and no hit. The first:
 
 ```
 2026-11-10 17:41:33Z	searched	notes	chat a	-	-	2
+```
+
+### `meaning`
+
+Here the catalog covered `/notes`. `notes/garden/water.md` held a paragraph on watering the tomatoes under the heading "Watering", and `notes/kitchen/bread.org` a paragraph on bread under "Dough".
+
+```json
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"meaning","arguments":{"question":"Wie oft soll ich die Tomaten gießen?","who":"chat a","max":2}}}
+```
+
+The text of the answer:
+
+```
+1.00  /notes/garden/water.md  # Watering
+      Water the tomatoes at dawn, twice a week in summer.
+0.45  /notes/kitchen/bread.org  # Dough
+      Bread needs flour, water and time.
+
+vectors as of 16:57
+```
+
+The log line:
+
+```
+2026-12-04 15:57:57Z	searched-meaning	/notes	chat a	-	-	2
 ```
 
 ### `patch`

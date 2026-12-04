@@ -306,10 +306,16 @@ fn caller(login: &Login, bearer: &str) -> Option<String> {
 }
 
 /// The tools a call line may name. Any other name shows as `?`.
-const TOOL_NAMES: [&str; 11] = [
+const TOOL_NAMES: [&str; 12] = [
     "read", "write", "patch", "download", "upload", "version", "delete", "copy", "move", "search",
-    "list",
+    "list", "meaning",
 ];
+
+/// True when this door offers search by meaning: only the remote door, and
+/// only when the settings name an embedder and a catalog folder.
+fn meaning_offered(remote: bool) -> bool {
+    remote && crate::settings::embed_url().is_some() && crate::settings::catalog_folder().is_some()
+}
 
 /// The methods a call line may name. Any other shows as `?`.
 const METHODS: [&str; 5] = [
@@ -637,6 +643,9 @@ fn tools(remote: bool) -> Value {
         if remote {
             list.extend(transfer_tools());
         }
+        if meaning_offered(remote) {
+            list.push(meaning_tool());
+        }
         list.push(json!({
             "name": "version",
             "description": "Gives the version and the commit of this server, which door \
@@ -671,6 +680,62 @@ fn version(remote: bool) -> Value {
         names.join(", ")
     );
     json!({"content": [{"type": "text", "text": text}], "isError": false})
+}
+
+fn meaning_tool() -> Value {
+    json!({
+        "name": "meaning",
+        "description": "Finds the paragraphs of the notes closest in meaning to a question, \
+            also in another language: a question in German finds an English note on the \
+            same topic. A hit is its score, the path, the heading above the paragraph and \
+            the start of the paragraph. 10 hits by default, max up to 50. Closed paths \
+            stay out. The last line says how fresh the vectors are, such as \
+            \"vectors as of 15:42\". For an exact word, use search.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "The question or the topic, in any language"},
+                "folder": {"type": "string", "description": "Only this folder and its folders, from the root of the Dropbox: /org/notes. All of the catalog by default"},
+                "max": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": crate::meaning::MOST,
+                    "description": "The most hits to show, from 1 to 50: 10 by default",
+                },
+                "who": {"type": "string", "description": "The name of this chat, the same one each time"},
+            },
+            "required": ["question", "who"],
+        },
+    })
+}
+
+/// The command line of a search by meaning. The question comes after `--`, so
+/// a question that starts like an option stays the question.
+fn meaning_args(params: &Value) -> Result<Vec<String>, (i32, String)> {
+    let wrong = |what: &str| (INVALID_PARAMS, format!("meaning needs {what}"));
+    let arguments = &params["arguments"];
+    let text_of = |key: &str| {
+        arguments[key]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| wrong(&format!("{key}, as text")))
+    };
+    let (question, who) = (text_of("question")?, text_of("who")?);
+    let mut args = vec!["meaning".to_string(), "--who".to_string(), who];
+    if !arguments["folder"].is_null() {
+        args.extend(["--folder".into(), text_of("folder")?]);
+    }
+    let most = crate::meaning::MOST;
+    if !arguments["max"].is_null() {
+        match loose(&arguments["max"]).and_then(|n| n.parse::<u64>().ok()) {
+            Some(n) if (1..=most as u64).contains(&n) => {
+                args.extend(["--max".into(), n.to_string()]);
+            }
+            _ => return Err(wrong(&format!("max as a number from 1 to {most}"))),
+        }
+    }
+    args.extend(["--".into(), question]);
+    Ok(args)
 }
 
 fn transfer_tools() -> [Value; 2] {
@@ -874,6 +939,14 @@ fn call(params: &Value, exe: &Path, remote: Option<&Remote>) -> Result<Value, (i
         Some("move") => return run_pairs(params, exe, "move", MAX_MOVES),
         Some("search") => {
             let owned = search_args(params)?;
+            let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+            return Ok(result(name, start(exe, &args, None)));
+        }
+        Some("meaning") => {
+            if !meaning_offered(remote.is_some()) {
+                return Err((INVALID_PARAMS, "there is no tool meaning".into()));
+            }
+            let owned = meaning_args(params)?;
             let args: Vec<&str> = owned.iter().map(String::as_str).collect();
             return Ok(result(name, start(exe, &args, None)));
         }
@@ -1327,6 +1400,9 @@ mod tests {
             .collect();
         listed.sort();
         let mut known: Vec<String> = TOOL_NAMES.iter().map(|t| t.to_string()).collect();
+        if !meaning_offered(true) {
+            known.retain(|t| t != "meaning");
+        }
         known.sort();
         assert_eq!(listed, known);
     }

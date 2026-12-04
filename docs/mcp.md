@@ -98,6 +98,10 @@ Five wrong passwords within 15 minutes close the login for up to 15 minutes, eve
 
 Each POST to `/mcp` gets one JSON answer. There is no session and no stream. A request may hold up to 64 MiB.
 
+### Search by meaning
+
+With `ORGTHREAD_EMBED_URL` and `ORGTHREAD_CATALOG_FOLDER` set, the remote server also gives the tool `meaning`, and keeps the catalog and its vectors up to date while it runs. Before it answers the first request, it deletes the rows of every path that the limits or `ORGTHREAD_CATALOG_SKIP` close now. How it works is in [meaning.md](meaning.md).
+
 ### Links for files that are not text
 
 `download` and `upload` give a link for each file, at `https://<host>/t/<secret>`. It is on the host of the public address, with no path, because a chat shows each command it runs: a link must give nothing of the secret path away. A link that was used, or never existed, gets an empty 404, as any wrong address does. The code sandbox of the chat uses it with `curl`, so the bytes go between the sandbox and this server, and never through the chat. A link works once and must start within 5 minutes, so a chat can ask for 25 links and run them one after the other. Once it starts, a transfer may take as long as it needs. The links live in memory only, so a restart ends them all. They work without a login, which is why they are short-lived, and they never go into the log.

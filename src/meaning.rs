@@ -21,6 +21,8 @@ use std::collections::BTreeSet;
 pub const MAX: usize = 10;
 /// The most hits of one answer.
 pub const MOST: usize = 50;
+/// The longest question, in characters.
+pub const LONGEST: usize = 2_000;
 /// A hit shows this many characters of its paragraph.
 const SHOWN: usize = 300;
 

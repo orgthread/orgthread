@@ -66,8 +66,9 @@ pub struct Counts {
     pub embedded: usize,
     /// Files whose vectors failed: the next full compare tries again.
     pub failed: usize,
-    /// True when the plain copy was written.
-    pub copied: bool,
+    /// The plain copy: `None` when the settings name none, else true when
+    /// it was written and false when it was still the same.
+    pub copied: Option<bool>,
 }
 
 impl Counts {
@@ -78,7 +79,11 @@ impl Counts {
             self.removed,
             self.embedded,
             self.failed,
-            if self.copied { "written" } else { "same" }
+            match self.copied {
+                None => "none",
+                Some(true) => "written",
+                Some(false) => "same",
+            }
         )
     }
 }
@@ -305,6 +310,7 @@ impl Refresh<'_> {
         let Some(copy) = &self.copy else {
             return Ok(());
         };
+        counts.copied = Some(false);
         let rows = self.store.rows()?;
         let body: String = rows.iter().map(|r| r.line() + "\n").collect();
         let print = fingerprint(body.as_bytes());
@@ -313,7 +319,7 @@ impl Refresh<'_> {
         }
         self.write_copy(copy, &catalog::file_text(built, &rows))?;
         self.store.set_meta(key::COPY, &print)?;
-        counts.copied = true;
+        counts.copied = Some(true);
         Ok(())
     }
 

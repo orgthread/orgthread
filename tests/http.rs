@@ -1,5 +1,7 @@
 //! The MCP tools over HTTP behind the login, on invented files.
 
+mod fake_embedder;
+
 use orgthread::login::{challenge_of, password_hash};
 use serde_json::{Value, json};
 use std::fs;
@@ -26,6 +28,8 @@ struct Door {
     root: PathBuf,
     /// The write log. The door writes its sign-in log into the same folder.
     log: PathBuf,
+    /// More settings for this door.
+    extra: Vec<(String, String)>,
     child: Child,
 }
 
@@ -47,7 +51,7 @@ fn encode(text: &str) -> String {
 }
 
 /// Starts the program, and returns once it answers.
-fn start(port: u16, base: &str, root: &Path, log: &Path) -> Child {
+fn start(port: u16, base: &str, root: &Path, log: &Path, extra: &[(String, String)]) -> Child {
     let child = Command::new(env!("CARGO_BIN_EXE_orgthread"))
         .args(["serve", "--http", &format!("127.0.0.1:{port}")])
         .env("ORGTHREAD_PUBLIC_URL", base)
@@ -60,6 +64,12 @@ fn start(port: u16, base: &str, root: &Path, log: &Path) -> Child {
         .env("ORGTHREAD_LOGINS", root.join("logins.json"))
         .env("ORGTHREAD_BINARY_ALLOW", "org/scans")
         .env("ORGTHREAD_UPLOAD_MB", "1")
+        .env("ORGTHREAD_MEANING_DB", root.join("meaning.sqlite"))
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .env_remove("ORGTHREAD_EMBED_URL")
+        .env_remove("ORGTHREAD_CATALOG_FOLDER")
+        .envs(extra.iter().map(|(k, v)| (k, v)))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -82,6 +92,17 @@ impl Door {
     }
     /// A door whose write log is `log` inside its test folder.
     fn open_with_log(name: &str, base: &str, log: &str) -> Self {
+        Self::open_full(name, base, log, Vec::new())
+    }
+    /// A door with more settings.
+    fn open_with(name: &str, extra: &[(&str, &str)]) -> Self {
+        let extra = extra
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Self::open_full(name, BASE, "log", extra)
+    }
+    fn open_full(name: &str, base: &str, log: &str, extra: Vec<(String, String)>) -> Self {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let root =
             std::env::temp_dir().join(format!("orgthread-http-{name}-{}", std::process::id()));
@@ -98,12 +119,13 @@ impl Door {
             "port {port} is busy"
         );
         let log = root.join(log);
-        let child = start(port, base, &root, &log);
+        let child = start(port, base, &root, &log, &extra);
         Door {
             _turn: turn,
             port,
             root,
             log,
+            extra,
             child,
         }
     }
@@ -189,7 +211,7 @@ impl Door {
     fn restart(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        self.child = start(self.port, BASE, &self.root, &self.log);
+        self.child = start(self.port, BASE, &self.root, &self.log, &self.extra);
     }
     fn mcp(&self, token: &str, message: &Value) -> Reply {
         let extra = format!("Authorization: Bearer {token}\r\n");
@@ -716,6 +738,70 @@ fn only_the_remote_door_offers_download_and_upload() {
         2,
         "{}",
         list.body
+    );
+}
+
+#[test]
+fn the_remote_door_offers_meaning_only_with_an_embedder_and_a_catalog() {
+    let fake = fake_embedder::Fake::start();
+    let mut d = Door::open_with(
+        "meaning",
+        &[
+            ("ORGTHREAD_EMBED_URL", fake.url.as_str()),
+            ("ORGTHREAD_EMBED_KEY", "an-invented-key"),
+            ("ORGTHREAD_CATALOG_FOLDER", "/org/notes"),
+        ],
+    );
+    fs::write(d.file(), "# Garden\n\nWater the tomatoes at dawn.\n").unwrap();
+    // A start makes a full compare, so the note is in it.
+    d.restart();
+    let t = d.log_in();
+    let list = d.mcp(&t, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    assert!(list.body.contains("\"meaning\""), "{}", list.body);
+    let version = d.call(&t, "version", json!({}));
+    assert!(
+        text_of(&version).contains("download, upload, meaning, version"),
+        "{version}"
+    );
+    // The loop of the door builds the vectors right after its start.
+    let mut answer = String::new();
+    for _ in 0..100 {
+        let r = d.call(
+            &t,
+            "meaning",
+            json!({"question": "Wasser?", "who": "test", "max": "3"}),
+        );
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        answer = text_of(&r).to_string();
+        if !answer.starts_with("no vectors yet") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        answer.contains("/org/notes/invented.md  # Garden"),
+        "{answer}"
+    );
+    assert!(
+        answer
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("vectors as of "),
+        "{answer}"
+    );
+    let wrong = d.mcp(
+        &t,
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"meaning","arguments":{"question":"x","who":"t","max":51}}}),
+    );
+    assert!(
+        wrong
+            .body
+            .contains("meaning needs max as a number from 1 to 50"),
+        "{}",
+        wrong.body
     );
 }
 
