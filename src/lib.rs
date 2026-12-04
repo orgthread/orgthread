@@ -9,6 +9,7 @@ pub const VERSION: &str = concat!(
     ")"
 );
 
+pub mod catalog;
 pub mod config;
 pub mod copy;
 pub mod delete;

@@ -1,0 +1,6 @@
+#+title: Todo list
+#+filetags: :tasks:home:
+
+* TODO Water the tomatoes :garden:
+** Buy a hose
+See [[file:garden/tomato-plan.md][the plan]].
