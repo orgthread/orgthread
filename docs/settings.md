@@ -78,6 +78,7 @@ The list holds all settings, of both doors. The doors: `local folder` is the doo
 |---|---|---|---|---|
 | `ORGTHREAD_DROPBOX_API` | The address of the Dropbox API. Change it only for a test. | an address that starts with http:// or https:// | https://api.dropboxapi.com | Dropbox |
 | `ORGTHREAD_DROPBOX_CONTENT` | The address of the Dropbox content API. Change it only for a test. | an address that starts with http:// or https:// | https://content.dropboxapi.com | Dropbox |
+| `ORGTHREAD_DROPBOX_NOTIFY` | The address of the Dropbox long poll, which tells serve --http that a file changed. Change it only for a test. | an address that starts with http:// or https:// | https://notify.dropboxapi.com | Dropbox |
 
 ### Server
 
@@ -106,6 +107,18 @@ The list holds all settings, of both doors. The doors: `local folder` is the doo
 | `ORGTHREAD_DEVICE_NOTIFY` | A program that sends you a push, when a device reaches its read cap or its cap in MB, or pairs. It gets one line of text as its only argument: the device and what happened, never a path or a text of a file. | a path, not empty | none: the log only | both |
 | `ORGTHREAD_DEVICES` | The tokens and the pairing codes of a device door: hashes only, never a raw token. | a path, not empty | state/devices.json beside the program | both |
 
+### Search by meaning
+
+| Setting | What it does | A right value | Default | Doors |
+|---|---|---|---|---|
+| `ORGTHREAD_CATALOG_FOLDER` | The folder that the catalog covers, from the root, such as /notes: one line of facts per .md and .org file. serve --http keeps it up to date as files change, and with ORGTHREAD_EMBED_URL also the vectors. Only paths open to this door get a line. | one path from the root that starts with / | none: no catalog and no vectors | both |
+| `ORGTHREAD_CATALOG_FILE` | The plain copy of the catalog, a JSON Lines file from the root, such as /notes/index/catalog.jsonl. It is written with the rules of write, after each change. Its folder must exist. | one path from the root that starts with / | none: the catalog stays in ORGTHREAD_MEANING_DB | both |
+| `ORGTHREAD_CATALOG_SKIP` | Comma-separated folders or files of ORGTHREAD_CATALOG_FOLDER, named from that folder, such as journal, that get no line and no vectors, and never leave this machine. | paths, separated by commas | none: only names that start with a dot, and files that are not .md or .org | both |
+| `ORGTHREAD_CATALOG_SUMMARY` | The end of the name of an index file, such as -index.md. A list line of such a file that links a file below it, such as - [[a]]: the summary, gives that file its summary. | text on one line | none: no summaries | both |
+| `ORGTHREAD_EMBED_URL` | The address of an embedder that speaks the common form POST <address>/embeddings, such as https://api.mistral.ai/v1, or a local one. With none, no text leaves this machine for vectors, and serve --http does not list the tool meaning. The local door never lists it. | an address that starts with http:// or https://, or empty | none: search by meaning is off | both |
+| `ORGTHREAD_EMBED_MODEL` | The model of the embedder. After a change, a second set of vectors is built beside the first, and the first answers until the second is complete. | a name on one line | mistral-embed | both |
+| `ORGTHREAD_MEANING_DB` | The SQLite file of the catalog and the vectors, mode 600. Delete it, and serve --http builds it again from the files. | a path, not empty | state/meaning.sqlite beside the program | both |
+
 ### Secrets
 
 | Setting | What it does | A right value | Default | Doors |
@@ -114,4 +127,5 @@ The list holds all settings, of both doors. The doors: `local folder` is the doo
 | `ORGTHREAD_DROPBOX_REFRESH` | The refresh token of the Dropbox app. | text on one line | none | Dropbox |
 | `ORGTHREAD_DROPBOX_APP_KEY` | The app key of the Dropbox app. With ORGTHREAD_DROPBOX_REFRESH and ORGTHREAD_DROPBOX_APP_SECRET, it gets a fresh token for each command. | text on one line | none | Dropbox |
 | `ORGTHREAD_DROPBOX_APP_SECRET` | The app secret of the Dropbox app. | text on one line | none | Dropbox |
+| `ORGTHREAD_EMBED_KEY` | The key of the embedder of ORGTHREAD_EMBED_URL, sent only to it. A local embedder may need none. | text on one line | none | both |
 | `ORGTHREAD_LOGIN_HASH` | The hash of the password of serve --http, from orgthread password-hash. | the 64 signs of orgthread password-hash | none | both |

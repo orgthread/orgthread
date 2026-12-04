@@ -61,6 +61,15 @@ pub const DEVICE_TRASH: &str = "ORGTHREAD_DEVICE_TRASH";
 pub const DEVICE_FILE_MB: &str = "ORGTHREAD_DEVICE_FILE_MB";
 pub const DEVICE_CAP_MB_DAY: &str = "ORGTHREAD_DEVICE_CAP_MB_DAY";
 pub const DEVICES: &str = "ORGTHREAD_DEVICES";
+pub const DROPBOX_NOTIFY: &str = "ORGTHREAD_DROPBOX_NOTIFY";
+pub const EMBED_URL: &str = "ORGTHREAD_EMBED_URL";
+pub const EMBED_MODEL: &str = "ORGTHREAD_EMBED_MODEL";
+pub const EMBED_KEY: &str = "ORGTHREAD_EMBED_KEY";
+pub const CATALOG_FOLDER: &str = "ORGTHREAD_CATALOG_FOLDER";
+pub const CATALOG_FILE: &str = "ORGTHREAD_CATALOG_FILE";
+pub const CATALOG_SKIP: &str = "ORGTHREAD_CATALOG_SKIP";
+pub const CATALOG_SUMMARY: &str = "ORGTHREAD_CATALOG_SUMMARY";
+pub const MEANING_DB: &str = "ORGTHREAD_MEANING_DB";
 
 /// The kind of value a setting takes. It decides what a right value is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +104,10 @@ pub enum Kind {
     Files,
     /// A whole number from 1. Empty means the default.
     Count,
+    /// One folder or file from the root, starting with `/`. Empty means not set.
+    StoragePath,
+    /// An address that starts with `http://` or `https://`. Empty means off.
+    AddressOrOff,
 }
 
 impl Kind {
@@ -125,6 +138,8 @@ impl Kind {
             Kind::Folders => "folders from the root, with / at both ends",
             Kind::Files => "files from the root, * for any part of a name",
             Kind::Count => "a whole number from 1",
+            Kind::StoragePath => "one path from the root that starts with /",
+            Kind::AddressOrOff => "an address that starts with http:// or https://, or empty",
         }
     }
 }
@@ -168,11 +183,12 @@ pub enum Group {
     Dropbox,
     Server,
     Device,
+    Meaning,
     Secrets,
 }
 
 impl Group {
-    pub const ALL: [Group; 8] = [
+    pub const ALL: [Group; 9] = [
         Group::Basics,
         Group::FoldersAndLogs,
         Group::Limits,
@@ -180,6 +196,7 @@ impl Group {
         Group::Dropbox,
         Group::Server,
         Group::Device,
+        Group::Meaning,
         Group::Secrets,
     ];
 
@@ -192,6 +209,7 @@ impl Group {
             Group::Dropbox => "Dropbox",
             Group::Server => "Server",
             Group::Device => "Device door",
+            Group::Meaning => "Search by meaning",
             Group::Secrets => "Secrets",
         }
     }
@@ -244,10 +262,12 @@ const fn secret(name: &'static str, kind: Kind, doors: Doors, help: &'static str
 }
 
 use Doors::{Both, Dropbox as DropboxDoor, Local};
-use Group::{Basics, Device, Dropbox as DropboxGroup, FoldersAndLogs, Limits, Server, Sizes};
+use Group::{
+    Basics, Device, Dropbox as DropboxGroup, FoldersAndLogs, Limits, Meaning, Server, Sizes,
+};
 
 /// Every setting, in the order of the screen.
-pub const ALL: [Setting; 41] = [
+pub const ALL: [Setting; 50] = [
     setting(
         OWNER,
         Kind::Name,
@@ -401,6 +421,14 @@ pub const ALL: [Setting; 41] = [
         "The address of the Dropbox content API. Change it only for a test.",
     ),
     setting(
+        DROPBOX_NOTIFY,
+        Kind::Address,
+        "https://notify.dropboxapi.com",
+        DropboxDoor,
+        DropboxGroup,
+        "The address of the Dropbox long poll, which tells serve --http that a file changed. Change it only for a test.",
+    ),
+    setting(
         PUBLIC_URL,
         Kind::PublicAddress,
         "none, required by serve --http",
@@ -536,6 +564,62 @@ pub const ALL: [Setting; 41] = [
         Device,
         "The tokens and the pairing codes of a device door: hashes only, never a raw token.",
     ),
+    setting(
+        CATALOG_FOLDER,
+        Kind::StoragePath,
+        "none: no catalog and no vectors",
+        Both,
+        Meaning,
+        "The folder that the catalog covers, from the root, such as /notes: one line of facts per .md and .org file. serve --http keeps it up to date as files change, and with ORGTHREAD_EMBED_URL also the vectors. Only paths open to this door get a line.",
+    ),
+    setting(
+        CATALOG_FILE,
+        Kind::StoragePath,
+        "none: the catalog stays in ORGTHREAD_MEANING_DB",
+        Both,
+        Meaning,
+        "The plain copy of the catalog, a JSON Lines file from the root, such as /notes/index/catalog.jsonl. It is written with the rules of write, after each change. Its folder must exist.",
+    ),
+    setting(
+        CATALOG_SKIP,
+        Kind::Paths,
+        "none: only names that start with a dot, and files that are not .md or .org",
+        Both,
+        Meaning,
+        "Comma-separated folders or files of ORGTHREAD_CATALOG_FOLDER, named from that folder, such as journal, that get no line and no vectors, and never leave this machine.",
+    ),
+    setting(
+        CATALOG_SUMMARY,
+        Kind::Text,
+        "none: no summaries",
+        Both,
+        Meaning,
+        "The end of the name of an index file, such as -index.md. A list line of such a file that links a file below it, such as - [[a]]: the summary, gives that file its summary.",
+    ),
+    setting(
+        EMBED_URL,
+        Kind::AddressOrOff,
+        "none: search by meaning is off",
+        Both,
+        Meaning,
+        "The address of an embedder that speaks the common form POST <address>/embeddings, such as https://api.mistral.ai/v1, or a local one. With none, no text leaves this machine for vectors, and serve --http does not list the tool meaning. The local door never lists it.",
+    ),
+    setting(
+        EMBED_MODEL,
+        Kind::Name,
+        "mistral-embed",
+        Both,
+        Meaning,
+        "The model of the embedder. After a change, a second set of vectors is built beside the first, and the first answers until the second is complete.",
+    ),
+    setting(
+        MEANING_DB,
+        Kind::Path,
+        "state/meaning.sqlite beside the program",
+        Both,
+        Meaning,
+        "The SQLite file of the catalog and the vectors, mode 600. Delete it, and serve --http builds it again from the files.",
+    ),
     secret(
         DROPBOX_TOKEN,
         Kind::Text,
@@ -559,6 +643,12 @@ pub const ALL: [Setting; 41] = [
         Kind::Text,
         DropboxDoor,
         "The app secret of the Dropbox app.",
+    ),
+    secret(
+        EMBED_KEY,
+        Kind::Text,
+        Both,
+        "The key of the embedder of ORGTHREAD_EMBED_URL, sent only to it. A local embedder may need none.",
     ),
     secret(
         LOGIN_HASH,
@@ -864,6 +954,80 @@ pub fn dropbox_content() -> String {
     address_from(&env_get, DROPBOX_CONTENT)
 }
 
+/// The address of the Dropbox long poll.
+pub fn dropbox_notify() -> String {
+    address_from(&env_get, DROPBOX_NOTIFY)
+}
+
+/// A path from the root as the storage names it: no `/` at either end, and
+/// empty for the root. `None` unless it starts with `/` and has no empty part,
+/// no `.` and no `..`.
+pub fn storage_path_from(text: &str) -> Option<String> {
+    let inside = text.trim().strip_prefix('/')?.trim_end_matches('/');
+    if inside.is_empty() {
+        return Some(String::new());
+    }
+    let bad = inside
+        .split('/')
+        .any(|part| part.trim().is_empty() || part == "." || part == "..");
+    (!bad).then(|| inside.to_string())
+}
+
+/// The value of a setting of one path from the root, if set and right.
+fn storage_path(name: &str) -> Option<String> {
+    text_from(&env_get, name)
+        .filter(|v| !v.trim().is_empty())
+        .and_then(|v| storage_path_from(&v))
+}
+
+/// The folder of the catalog, from the root and empty for the root itself, if set.
+pub fn catalog_folder() -> Option<String> {
+    storage_path(CATALOG_FOLDER)
+}
+
+/// The file of the plain copy of the catalog, from the root, if set.
+pub fn catalog_file() -> Option<String> {
+    storage_path(CATALOG_FILE).filter(|file| !file.is_empty())
+}
+
+/// The paths the catalog leaves out, as a comma-separated list.
+pub fn catalog_skip() -> String {
+    list(CATALOG_SKIP)
+}
+
+/// The end of the name of an index file, empty when not set.
+pub fn catalog_summary() -> String {
+    list(CATALOG_SUMMARY).trim().to_string()
+}
+
+/// The address of the embedder, if set. With none, search by meaning is off.
+pub fn embed_url() -> Option<String> {
+    text_from(&env_get, EMBED_URL)
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// The model of the embedder.
+pub fn embed_model() -> String {
+    let model = list(EMBED_MODEL).trim().to_string();
+    if model.is_empty() {
+        default_of(EMBED_MODEL).to_string()
+    } else {
+        model
+    }
+}
+
+/// The key of the embedder, empty when not set.
+pub fn embed_key() -> String {
+    list(EMBED_KEY).trim().to_string()
+}
+
+/// The SQLite file of the catalog and the vectors, if the setting names one.
+/// With none, the caller uses `state/meaning.sqlite` beside the program.
+pub fn meaning_db() -> Option<PathBuf> {
+    path(MEANING_DB)
+}
+
 fn dropbox_token_from(get: Get) -> Option<String> {
     text_from(get, DROPBOX_TOKEN).filter(|t| !t.is_empty())
 }
@@ -926,6 +1090,8 @@ pub fn check(setting: &Setting, value: &OsStr) -> Result<(), String> {
         Kind::Folders => crate::device::check_folders(&text).is_ok(),
         Kind::Files => crate::device::check_files(&text).is_ok(),
         Kind::Count => count_from(&|_: &str| Some(value.to_owned()), name).is_ok(),
+        Kind::StoragePath => empty || storage_path_from(&text).is_some(),
+        Kind::AddressOrOff => empty || text.starts_with("https://") || text.starts_with("http://"),
     };
     if fits {
         return Ok(());
@@ -1181,7 +1347,7 @@ mod tests {
 
     #[test]
     fn the_list_has_each_setting_once_with_a_prefix_and_a_help_line() {
-        assert_eq!(ALL.len(), 41);
+        assert_eq!(ALL.len(), 50);
         for (i, s) in ALL.iter().enumerate() {
             assert!(s.name.starts_with(PREFIX), "{}", s.name);
             assert!(!s.help.is_empty() && !s.default.is_empty(), "{}", s.name);
@@ -1198,7 +1364,7 @@ mod tests {
     }
 
     #[test]
-    fn five_settings_are_secrets_and_all_sit_in_the_group_secrets() {
+    fn six_settings_are_secrets_and_all_sit_in_the_group_secrets() {
         let secrets: Vec<&str> = ALL.iter().filter(|s| s.secret).map(|s| s.name).collect();
         assert_eq!(
             secrets,
@@ -1207,6 +1373,7 @@ mod tests {
                 DROPBOX_REFRESH,
                 DROPBOX_APP_KEY,
                 DROPBOX_APP_SECRET,
+                EMBED_KEY,
                 LOGIN_HASH
             ]
         );
@@ -1238,11 +1405,46 @@ mod tests {
             .collect();
         assert_eq!(local, [ROOT, VERSIONS]);
         let dropbox = ALL.iter().filter(|s| s.doors == Doors::Dropbox).count();
-        assert_eq!(dropbox, 6);
+        assert_eq!(dropbox, 7);
         for s in &ALL {
             assert_eq!(s.doors.fits(false), s.doors != Doors::Dropbox, "{}", s.name);
             assert_eq!(s.doors.fits(true), s.doors != Doors::Local, "{}", s.name);
         }
+    }
+
+    #[test]
+    fn search_by_meaning_is_off_until_its_address_is_set() {
+        let empty = lookup(&[]);
+        assert!(problems_from(&empty, true).is_empty());
+        for name in [EMBED_URL, CATALOG_FOLDER, CATALOG_FILE] {
+            assert_eq!(find(name).unwrap().default.split(':').next(), Some("none"));
+        }
+        let url = find(EMBED_URL).unwrap();
+        for right in [
+            "",
+            "https://api.example.com/v1",
+            "http://127.0.0.1:11434/v1",
+        ] {
+            assert_eq!(check(url, OsStr::new(right)), Ok(()), "{right}");
+        }
+        assert!(check(url, OsStr::new("api.example.com")).is_err());
+        let folder = find(CATALOG_FOLDER).unwrap();
+        for right in ["", "/", "/notes", "/notes/"] {
+            assert_eq!(check(folder, OsStr::new(right)), Ok(()), "{right}");
+        }
+        for wrong in ["notes", "/notes/../x", "/a//b"] {
+            assert!(check(folder, OsStr::new(wrong)).is_err(), "{wrong}");
+        }
+        assert_eq!(
+            storage_path_from("/notes/index/"),
+            Some("notes/index".into())
+        );
+        assert_eq!(storage_path_from("/"), Some(String::new()));
+        assert_eq!(storage_path_from("notes"), None);
+        // The key is a secret: its wrong value never shows.
+        let key = find(EMBED_KEY).unwrap();
+        let reason = check(key, OsStr::new("invented\tkey")).unwrap_err();
+        assert!(!reason.contains("invented"), "{reason}");
     }
 
     #[test]
