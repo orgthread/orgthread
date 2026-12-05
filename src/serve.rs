@@ -900,8 +900,7 @@ fn watch_answer(remote: bool, rows: usize) -> Value {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let closed = |path: &str| crate::write::is_closed(path, &deny);
-    let seen = crate::watch::for_chat(&snap, &opens, &closed, now);
+    let seen = crate::watch::for_chat(&snap, &opens, now);
     let storage = crate::storage::kind(crate::settings::dropbox());
     watch_view(&seen, remote, storage, now, rows)
 }
