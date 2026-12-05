@@ -746,7 +746,7 @@ fn watch_tool() -> Value {
 }
 
 /// The most bytes of the answer of the tools `config` and `watch`: the text
-/// and the rows together.
+/// and the rows together, counted as sent, in JSON.
 pub const ANSWER_MOST: usize = 64 * 1024;
 const CUT_LINE: &str = "cut: the answer is longer than 64 KB\n";
 
@@ -754,41 +754,56 @@ const CUT_LINE: &str = "cut: the answer is longer than 64 KB\n";
 /// the exit code from it, and the rows as data for the card of the chat. A
 /// wrong value is no failed call, so `isError` is always false.
 fn answer_with(text: String, rows: Value) -> Value {
-    let rows_size = rows.to_string().len();
-    if text.len() + rows_size <= ANSWER_MOST {
-        return json!({
-            "content": [{"type": "text", "text": text}],
-            "structuredContent": rows,
-            "isError": false,
-        });
+    let full = with_rows(&text, rows);
+    if full.to_string().len() <= ANSWER_MOST {
+        return full;
     }
-    // Too long with the rows: the text alone, cut on a line, with a last line.
-    let room = ANSWER_MOST - CUT_LINE.len();
+    // Too long with the rows: the text alone, with a line that says so.
+    let alone = format!("{text}{ROWS_LINE}");
+    if text_only(&alone).to_string().len() <= ANSWER_MOST {
+        return text_only(&alone);
+    }
+    // Too long alone: cut on a line, with a last line. The size counts as sent,
+    // in JSON, where a line break or a quote takes two bytes.
     let mut cut = text;
-    if cut.len() > room {
-        let mut end = room;
+    loop {
+        let over = text_only(&format!("{cut}{CUT_LINE}")).to_string().len();
+        if over <= ANSWER_MOST || cut.is_empty() {
+            return text_only(&format!("{cut}{CUT_LINE}"));
+        }
+        let mut end = cut.len().saturating_sub((over - ANSWER_MOST).max(1));
         while !cut.is_char_boundary(end) {
             end -= 1;
         }
         let end = cut[..end].rfind('\n').map_or(end, |n| n + 1);
         cut.truncate(end);
-        cut.push_str(CUT_LINE);
     }
-    json!({"content": [{"type": "text", "text": cut}], "isError": false})
+}
+
+const ROWS_LINE: &str = "cut: the rows as data are left out, as the answer is longer than 64 KB\n";
+
+fn with_rows(text: &str, rows: Value) -> Value {
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": rows,
+        "isError": false,
+    })
+}
+
+fn text_only(text: &str) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": false})
 }
 
 /// The answer of the tool `config`, built in this process, so it shows the
 /// values that the door uses now and the right source words.
 fn config_answer() -> Value {
-    let text_only =
-        |text: String| json!({"content": [{"type": "text", "text": text}], "isError": false});
     let Ok(path) = crate::settings::env_file() else {
-        return text_only("could not find the folder of this program\n".into());
+        return text_only("could not find the folder of this program\n");
     };
     let now = match crate::envfile::EnvFile::read(&path) {
         Ok(file) => file,
         Err(e) => {
-            return text_only(format!(
+            return text_only(&format!(
                 "could not read .env beside the program: {}\n",
                 e.kind()
             ));
@@ -885,7 +900,8 @@ fn watch_answer(remote: bool, rows: usize) -> Value {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let seen = crate::watch::for_chat(&snap, &opens, now);
+    let closed = |path: &str| crate::write::is_closed(path, &deny);
+    let seen = crate::watch::for_chat(&snap, &opens, &closed, now);
     let storage = crate::storage::kind(crate::settings::dropbox());
     watch_view(&seen, remote, storage, now, rows)
 }
@@ -902,7 +918,7 @@ pub fn watch_view(
     let mut shown = rows.min(seen.rows.len());
     loop {
         let (text, data) = watch_parts(seen, remote, storage, now, shown, rows);
-        if text.len() + data.to_string().len() <= ANSWER_MOST || shown == 0 {
+        if with_rows(&text, data.clone()).to_string().len() <= ANSWER_MOST || shown == 0 {
             return answer_with(text, data);
         }
         shown = shown * 9 / 10;
@@ -1921,7 +1937,7 @@ mod tests {
         let who = "w".repeat(crate::watch::WHO_MOST);
         let answer = watch_view(&seen_rows(200, &who), false, "local folder", 0, 200);
         let size = answer.to_string().len();
-        assert!(size <= ANSWER_MOST + 1024, "{size}");
+        assert!(size <= ANSWER_MOST, "{size}");
         let text = answer["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("more rows did not fit in 64 KB"), "{text}");
         let shown = answer["structuredContent"]["rows"]
@@ -1930,10 +1946,24 @@ mod tests {
             .len();
         assert!(shown < 200 && shown > 100, "{shown}");
         // A text that alone is too long, as a config with huge lists.
+        // Paths full of quotes take twice their size in JSON.
+        let quoted = seen_rows(200, &"\"".repeat(crate::watch::WHO_MOST));
+        let answer = watch_view(&quoted, false, "local folder", 0, 200);
+        assert!(answer.to_string().len() <= ANSWER_MOST);
+        // The text fits, the text and the rows do not: a line says so.
+        let fits = "y".repeat(40_000) + "\n";
+        let both = answer_with(fits.clone(), json!({"rows": "z".repeat(40_000)}));
+        let text = both["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text, format!("{fits}{ROWS_LINE}"));
+        assert!(both.get("structuredContent").is_none());
         let long = "x".repeat(70) + "\n";
         let cut = answer_with(long.repeat(2_000), json!({"tool": "config"}));
+        assert!(
+            cut.to_string().len() <= ANSWER_MOST,
+            "{}",
+            cut.to_string().len()
+        );
         let text = cut["content"][0]["text"].as_str().unwrap();
-        assert!(text.len() <= ANSWER_MOST, "{}", text.len());
         assert!(text.ends_with(CUT_LINE), "{text}");
         assert_eq!(cut["isError"], false);
         assert!(cut.get("structuredContent").is_none());

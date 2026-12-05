@@ -83,19 +83,21 @@ pub fn masked_address(value: &str) -> String {
 }
 
 /// The scheme with its `://`, the host with a `<user and password>@` in place
-/// of any user part, and the rest of an address.
+/// of any user part, and the rest of an address. A password may hold `/`, `?`
+/// or `#` when it is typed without encoding, so all up to the last `@` counts
+/// as the user part: an `@` in a path or a query hides more, never less.
 fn address_parts(value: &str) -> (&str, String, &str) {
     let (scheme, rest) = match value.find("://") {
         Some(i) => value.split_at(i + 3),
         None => ("", value),
     };
+    let (user, rest) = match rest.rfind('@') {
+        Some(at) => ("<user and password>@", &rest[at + 1..]),
+        None => ("", rest),
+    };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (host, path) = rest.split_at(end);
-    let host = match host.rfind('@') {
-        Some(at) => format!("<user and password>@{}", &host[at + 1..]),
-        None => host.to_string(),
-    };
-    (scheme, host, path)
+    (scheme, format!("{user}{host}"), path)
 }
 
 /// An address as a chat sees it: the scheme, the host and the path stay. The
@@ -380,7 +382,7 @@ fn checked(
     let unused = lines
         .unused()
         .iter()
-        .map(|u| (u.name.clone(), unused_words(u)))
+        .map(|u| (shown_name(&u.name), unused_words(u)))
         .collect();
     let hidden = hidden_set(values, env);
     let warnings = hidden
@@ -398,6 +400,21 @@ fn checked(
         hidden: hidden_line(hidden.len(), dropbox),
         warnings,
         differs: Vec::new(),
+    }
+}
+
+/// The name of a line that no setting takes, as the check shows it. A name
+/// holds only capitals, digits and `_`. Anything else may be part of a value,
+/// such as `ORGTHREAD_DROPBOX_TOKEN: sl.ABC` with its `=` missing, so it never
+/// shows.
+pub fn shown_name(name: &str) -> String {
+    let plain = name
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if plain {
+        name.to_string()
+    } else {
+        "(a line with a malformed name)".to_string()
     }
 }
 
@@ -2025,10 +2042,27 @@ mod tests {
                 "https://<user and password>@api.example.com/",
             ),
             ("", ""),
+            // A password typed with no encoding may hold /, ? or #.
+            (
+                "https://ana:p/ss@embed.example.com/v1",
+                "https://<user and password>@embed.example.com/v1",
+            ),
+            (
+                "https://ana:p#ss@embed.example.com/v1",
+                "https://<user and password>@embed.example.com/v1",
+            ),
+            (
+                "https://ana:p?ss@embed.example.com/v1?key=k1",
+                "https://<user and password>@embed.example.com/v1?<query>",
+            ),
         ];
         for (value, shown) in cases {
             assert_eq!(chat_address(value), shown, "{value}");
         }
+        assert_eq!(
+            masked_address("https://ana:p/ss@notes.example.com/abc"),
+            "https://<user and password>@notes.example.com/<secret path: 3 signs>"
+        );
         // The public address also loses its user part, with its path.
         assert_eq!(
             masked_address("https://ana:pw1@notes.example.com/abc"),
@@ -2059,6 +2093,20 @@ mod tests {
             text.contains("warning: ORGTHREAD_DROPBOX_API needs"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_name_that_is_not_used_never_shows_a_value() {
+        let file = EnvFile::parse(
+            "ORGTHREAD_OWNR=typo\nORGTHREAD_DROPBOX_TOKEN: sl.invented-token==\n\
+             ORGTHREAD_PUBLIC_URL https://notes.example.com/door-path?x=1\n",
+        );
+        let (text, _) = check(&file, &[], Path::new("/invented/.env"));
+        assert!(text.contains("ORGTHREAD_OWNR "), "{text}");
+        assert!(text.contains("(a line with a malformed name)"), "{text}");
+        for part in ["invented-token", "door-path", "sl."] {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
     }
 
     #[test]

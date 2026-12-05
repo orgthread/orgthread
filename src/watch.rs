@@ -257,6 +257,29 @@ pub struct ChatWatch {
     pub problems: Vec<String>,
 }
 
+/// True when a lock shows: its path opens, and no other path that its name
+/// can stand for is closed. A lock name writes each `/` as `--`, so a name
+/// that holds `--` itself reads more than one way, and the lock of a closed
+/// `a--b/x.md` reads as the open `a/b/x.md`. `closed` is the check of the
+/// closing rules alone: a reading outside the allowed folders does not hide
+/// the lock, as else `org/a.md` hides behind its reading `org--a.md`. A name
+/// with too many ways counts as closed.
+fn lock_opens(shown: &str, opens: &dyn Fn(&str) -> bool, closed: &dyn Fn(&str) -> bool) -> bool {
+    let parts: Vec<&str> = shown.split('/').collect();
+    let gaps = parts.len().saturating_sub(1);
+    if gaps > 12 || !opens(shown) {
+        return false;
+    }
+    (1..1u32 << gaps).all(|ways| {
+        let mut path = parts[0].to_string();
+        for (i, part) in parts[1..].iter().enumerate() {
+            path.push_str(if ways >> i & 1 == 1 { "--" } else { "/" });
+            path.push_str(part);
+        }
+        !closed(&path)
+    })
+}
+
 /// The who text, cut to `WHO_MOST` signs.
 pub fn short_who(who: &str) -> String {
     if who.chars().count() <= WHO_MOST {
@@ -268,10 +291,16 @@ pub fn short_who(who: &str) -> String {
 
 /// The snapshot as the tool `watch` shows it. `opens` is the check of the
 /// tool `read`: a row stays only when it opens the path, the source of a copy
-/// and the old name of a move. A lock stays only when it opens its path. The
+/// and the old name of a move. A lock stays only when it opens its path and
+/// `closed`, the check of the closing rules, closes no other reading of it. The
 /// names of the files left in the lock folder never show, only their count.
 /// `now` is the time in seconds since 1970.
-pub fn for_chat(snap: &Snapshot, opens: &dyn Fn(&str) -> bool, now: u64) -> ChatWatch {
+pub fn for_chat(
+    snap: &Snapshot,
+    opens: &dyn Fn(&str) -> bool,
+    closed: &dyn Fn(&str) -> bool,
+    now: u64,
+) -> ChatWatch {
     let open = |entry: &Entry| {
         opens(&entry.path)
             && entry.copy_from.as_deref().is_none_or(opens)
@@ -302,7 +331,7 @@ pub fn for_chat(snap: &Snapshot, opens: &dyn Fn(&str) -> bool, now: u64) -> Chat
     let locks = snap
         .locks
         .iter()
-        .filter(|l| opens(&l.path))
+        .filter(|l| lock_opens(&l.path, opens, closed))
         .map(|l| ChatLock {
             path: l.path.clone(),
             age: short_age(l.age.as_secs()),
@@ -860,7 +889,13 @@ mod tests {
     /// The check of the tool `read` with these rules: `org/private` closed,
     /// `org/private/open` open again, and only `org` allowed.
     fn opens(path: &str) -> bool {
-        crate::write::check_limits(path, false, "org", "org/private, !org/private/open", "").is_ok()
+        crate::write::check_limits(path, false, "org", DENY, "").is_ok()
+    }
+
+    const DENY: &str = "org/private, !org/private/open";
+
+    fn closed(path: &str) -> bool {
+        crate::write::is_closed(path, DENY)
     }
 
     #[test]
@@ -900,7 +935,12 @@ mod tests {
             left_behind: vec!["org--private--x.md.7.rescue".into(), "y.tmp".into()],
             ..Snapshot::default()
         };
-        let seen = for_chat(&snap, &opens, seconds_of("2026-12-05 20:05:00Z").unwrap());
+        let seen = for_chat(
+            &snap,
+            &opens,
+            &closed,
+            seconds_of("2026-12-05 20:05:00Z").unwrap(),
+        );
         let paths: Vec<&str> = seen.rows.iter().map(|r| r.path.as_str()).collect();
         // Newest first: the last line of the log is the first row.
         assert_eq!(paths, ["org/e.md", "org/private/open/b.md", "org/a.md"]);
@@ -921,11 +961,34 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_name_that_reads_two_ways_hides_when_one_way_is_closed() {
+        // `org/a--b` is closed. Its lock name reads as the open org/a/b/plan.md too.
+        let opens =
+            |path: &str| crate::write::check_limits(path, false, "org", "org/a--b", "").is_ok();
+        let closed = |path: &str| crate::write::is_closed(path, "org/a--b");
+        let lock = |path: &str| Lock {
+            path: path.to_string(),
+            holder: String::new(),
+            age: Duration::from_secs(1),
+            stale: false,
+        };
+        let name = "org--a--b--plan.md".replace("--", "/");
+        let snap = Snapshot {
+            locks: vec![lock(&name), lock("org/c.md")],
+            ..Snapshot::default()
+        };
+        let seen = for_chat(&snap, &opens, &closed, 0);
+        let paths: Vec<&str> = seen.locks.iter().map(|l| l.path.as_str()).collect();
+        // org/c.md also reads as org--c.md, outside the allowed folder: it still shows.
+        assert_eq!(paths, ["org/c.md"]);
+    }
+
+    #[test]
     fn a_problem_of_the_tool_names_no_disk_path() {
         let root = std::env::temp_dir().join(format!("orgthread-chat-{}", std::process::id()));
         let snap = snapshot(&root.join("no-locks"), &root.join("no-log"));
         assert!(snap.problems[0].contains(root.to_str().unwrap()));
-        let seen = for_chat(&snap, &|_: &str| true, 0);
+        let seen = for_chat(&snap, &|_: &str| true, &|_: &str| false, 0);
         assert_eq!(
             seen.problems,
             ["the lock folder could not be read: entity not found"]
