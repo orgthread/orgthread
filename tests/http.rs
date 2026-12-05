@@ -760,7 +760,7 @@ fn the_remote_door_offers_meaning_only_with_an_embedder_and_a_catalog() {
     assert!(list.body.contains("\"meaning\""), "{}", list.body);
     let version = d.call(&t, "version", json!({}));
     assert!(
-        text_of(&version).contains("download, upload, meaning, version"),
+        text_of(&version).contains("download, upload, meaning, catalog, version"),
         "{version}"
     );
     // The loop of the door builds the vectors right after its start.
@@ -800,6 +800,50 @@ fn the_remote_door_offers_meaning_only_with_an_embedder_and_a_catalog() {
         wrong
             .body
             .contains("meaning needs max as a number from 1 to 50"),
+        "{}",
+        wrong.body
+    );
+}
+
+#[test]
+fn the_remote_door_offers_catalog_with_a_catalog_folder_and_no_embedder() {
+    let mut d = Door::open_with("catalog", &[("ORGTHREAD_CATALOG_FOLDER", "/org/notes")]);
+    fs::write(d.file(), "# Garden\n\nWater the tomatoes at dawn.\n").unwrap();
+    // A start makes a full compare, so the note is in it.
+    d.restart();
+    let t = d.log_in();
+    let list = d.mcp(&t, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    assert!(list.body.contains("\"catalog\""), "{}", list.body);
+    assert!(!list.body.contains("\"meaning\""), "{}", list.body);
+    let mut answer = String::new();
+    for _ in 0..100 {
+        let r = d.call(&t, "catalog", json!({"path": "/org/notes", "who": "test"}));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        answer = text_of(&r).to_string();
+        if answer.contains("invented.md") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(answer.starts_with("/org/notes/invented.md  "), "{answer}");
+    assert!(answer.contains("  Garden\n"), "{answer}");
+    let last = answer.trim_end().lines().last().unwrap();
+    assert!(last.starts_with("catalog as of "), "{answer}");
+    let one = d.call(
+        &t,
+        "catalog",
+        json!({"path": "/org/notes/invented.md", "who": "test"}),
+    );
+    assert!(text_of(&one).contains("\ntitle: Garden\n"), "{one}");
+    let wrong = d.mcp(
+        &t,
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"catalog","arguments":{"who":"t","max":1001}}}),
+    );
+    assert!(
+        wrong
+            .body
+            .contains("catalog needs max as a number from 1 to 1000"),
         "{}",
         wrong.body
     );

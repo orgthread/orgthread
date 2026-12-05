@@ -145,6 +145,51 @@ fn the_catalog_builds_rows_vectors_and_the_plain_copy_and_leaves_the_journal_out
 }
 
 #[test]
+fn catalog_list_and_file_show_the_rows_and_never_refresh() {
+    let p = Place::new();
+    // Before any refresh there is no catalog, and --list makes none.
+    let none = p.run(&["catalog", "--list", "/org/notes"]);
+    assert!(none.status.success(), "{}", text(&none));
+    assert!(text(&none).starts_with("no catalog yet"), "{}", text(&none));
+    assert!(!p.db().exists());
+    p.run(&["catalog"]);
+    let sent = p.fake.texts().len();
+    let list = p.run(&["catalog", "--list", "/org/notes"]);
+    assert!(list.status.success(), "{}", text(&list));
+    let answer = String::from_utf8(list.stdout).unwrap();
+    let paths: Vec<&str> = answer
+        .lines()
+        .filter(|l| l.starts_with('/'))
+        .map(|l| l.split("  ").next().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/org/notes/garden/soil.md",
+            "/org/notes/garden/water.md",
+            "/org/notes/kitchen/bread.org"
+        ],
+        "{answer}"
+    );
+    assert!(answer.contains("\ncatalog as of "), "{answer}");
+    let file = p.run(&["catalog", "--file", "/org/notes/garden/water.md"]);
+    let row = String::from_utf8(file.stdout).unwrap();
+    assert!(row.contains("\ntitle: Watering\n"), "{row}");
+    assert!(row.contains("\nvectors: fake-1, made "), "{row}");
+    let journal = p.run(&["catalog", "--file", "/org/notes/journal/2026-12-01.md"]);
+    assert!(journal.status.success());
+    assert!(
+        String::from_utf8_lossy(&journal.stdout).starts_with("not in the catalog: "),
+        "{}",
+        text(&journal)
+    );
+    let too_many = p.run(&["catalog", "--list", "/org/notes", "--max", "1001"]);
+    assert_eq!(too_many.status.code(), Some(2), "{}", text(&too_many));
+    // Neither form sent anything to the embedder, so neither refreshed.
+    assert_eq!(p.fake.texts().len(), sent);
+}
+
+#[test]
 fn a_question_in_german_finds_the_english_note_and_the_answer_ends_with_its_freshness() {
     let p = Place::new();
     p.run(&["catalog"]);

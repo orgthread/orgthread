@@ -35,6 +35,10 @@ pub mod key {
     pub const LAST_FULL: &str = "last_full";
     /// The fingerprint of the rows of the last plain copy written.
     pub const COPY: &str = "copy";
+    /// Seconds since 1970 UTC: the end of the last finished check of the
+    /// catalog, a turn of the live loop or a full compare. The tool `catalog`
+    /// shows it. Older versions ignore it.
+    pub const CHECKED: &str = "checked";
 }
 
 const SCHEMA: &str = "
@@ -49,7 +53,8 @@ CREATE TABLE IF NOT EXISTS files (
     links TEXT NOT NULL,
     summary TEXT,
     hash TEXT NOT NULL,
-    embedded TEXT
+    embedded TEXT,
+    embedded_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS pieces (
     path TEXT NOT NULL,
@@ -77,6 +82,9 @@ pub struct Known {
     pub hash: String,
     /// The model whose vectors of this text are complete, if any.
     pub embedded: Option<String>,
+    /// When those vectors were complete, in seconds since 1970 UTC. `None`
+    /// also for vectors made before this was kept.
+    pub embedded_at: Option<i64>,
 }
 
 /// One piece found by a search.
@@ -94,8 +102,8 @@ pub struct Store {
 }
 
 /// The columns of `files` that make a `Known`, in the order of `known_of`.
-const KNOWN: &str =
-    "path, title, tags, date, modified, bytes, headings, links, summary, hash, embedded";
+const KNOWN: &str = "path, title, tags, date, modified, bytes, headings, links, summary, hash, \
+     embedded, embedded_at";
 
 fn known_of(r: &rusqlite::Row) -> rusqlite::Result<Known> {
     let row = Row {
@@ -113,6 +121,7 @@ fn known_of(r: &rusqlite::Row) -> rusqlite::Result<Known> {
         row,
         hash: r.get(9)?,
         embedded: r.get(10)?,
+        embedded_at: r.get(11)?,
     })
 }
 
@@ -126,6 +135,18 @@ fn list_text(items: &[String]) -> String {
 
 fn list_of(text: &str) -> Vec<String> {
     serde_json::from_str(text).unwrap_or_default()
+}
+
+/// A file made by 0.3.8 has no column `embedded_at`: it gets one, empty. The
+/// column is new in 0.3.9, and 0.3.8 still works with it, as it names its
+/// columns in each query.
+fn add_embedded_at(db: &Connection) -> Result<(), String> {
+    let has = db.prepare("SELECT embedded_at FROM files LIMIT 0").is_ok();
+    if !has {
+        db.execute_batch("ALTER TABLE files ADD COLUMN embedded_at INTEGER")
+            .map_err(wrong)?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -150,6 +171,7 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(wrong)?;
         db.execute_batch(SCHEMA).map_err(wrong)?;
+        add_embedded_at(&db)?;
         Ok(Store { db })
     }
 
@@ -217,6 +239,8 @@ impl Store {
                     modified = excluded.modified, bytes = excluded.bytes,
                     headings = excluded.headings, links = excluded.links,
                     embedded = CASE WHEN files.hash = excluded.hash THEN files.embedded END,
+                    embedded_at = CASE WHEN files.hash = excluded.hash
+                                       THEN files.embedded_at END,
                     hash = excluded.hash",
                 params![
                     row.path,
@@ -382,9 +406,10 @@ impl Store {
             .map_err(wrong)?;
         }
         let embedded = complete.then_some(model);
+        let at = complete.then(|| jiff::Timestamp::now().as_second());
         tx.execute(
-            "UPDATE files SET embedded = ?2 WHERE path = ?1",
-            params![path, embedded],
+            "UPDATE files SET embedded = ?2, embedded_at = ?3 WHERE path = ?1",
+            params![path, embedded, at],
         )
         .map_err(wrong)?;
         tx.commit().map_err(wrong)
@@ -506,6 +531,41 @@ mod tests {
             heading: String::new(),
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_file_of_0_3_8_gets_the_new_column_and_keeps_its_rows() {
+        let (_dir, file) = place();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = Connection::open(&file).unwrap();
+        let schema_0_3_8 = SCHEMA.replace(",\n    embedded_at INTEGER", "");
+        assert!(!schema_0_3_8.contains("embedded_at"));
+        old.execute_batch(&schema_0_3_8).unwrap();
+        old.execute(
+            "INSERT INTO files (path, title, tags, modified, bytes, headings, links, hash, embedded)
+             VALUES ('a.md', 'A', '[]', '2026-12-01T09:00:00Z', 1, '[]', '[]', 'h', 'm1')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let store = Store::open(&file).unwrap();
+        let known = store.known_one("a.md").unwrap().unwrap();
+        assert_eq!(known.embedded.as_deref(), Some("m1"));
+        assert_eq!(known.embedded_at, None);
+        store.put_pieces("a.md", "m1", &[], true).unwrap();
+        assert!(
+            store
+                .known_one("a.md")
+                .unwrap()
+                .unwrap()
+                .embedded_at
+                .is_some()
+        );
+        // A new text has no vectors yet, and no time of them.
+        let mut changed = row("a.md");
+        changed.title = "B".into();
+        store.put_file(&changed, "other").unwrap();
+        assert_eq!(store.known_one("a.md").unwrap().unwrap().embedded_at, None);
     }
 
     #[test]

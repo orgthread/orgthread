@@ -156,6 +156,12 @@ fn stamp(now: Timestamp) -> String {
     now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// Notes the end of a finished check of the catalog, for the freshness line of
+/// the tool `catalog`. A quiet turn counts too: a quiet folder is still fresh.
+pub fn checked(store: &crate::store::Store, now: Timestamp) -> Result<(), String> {
+    store.set_meta(key::CHECKED, &now.as_second().to_string())
+}
+
 /// The loop and what it holds between its turns.
 pub struct Live<'a> {
     setup: Setup<'a>,
@@ -214,6 +220,7 @@ impl<'a> Live<'a> {
         if self.full_due(now) {
             let counts = self.full_compare(now)?;
             store.set_meta(key::AS_OF, &now.as_second().to_string())?;
+            checked(store, now)?;
             return Ok(Some(format!("full compare: {}", counts.line())));
         }
         let cursor = store.meta(key::CURSOR);
@@ -254,6 +261,7 @@ impl<'a> Live<'a> {
             .unwrap_or(now.as_second());
         if changes.is_empty() {
             store.set_meta(key::AS_OF, &as_of.to_string())?;
+            checked(store, now)?;
             return Ok(None);
         }
         let built = stamp(Timestamp::from_second(as_of).unwrap_or(now));
@@ -262,6 +270,7 @@ impl<'a> Live<'a> {
             self.retry_at = Some(now.as_second() + RETRY);
         }
         store.set_meta(key::AS_OF, &as_of.to_string())?;
+        checked(store, now)?;
         Ok(Some(format!(
             "{} changes: {}",
             changes.len(),
@@ -473,6 +482,34 @@ mod tests {
             log.contains("\twritten\torg/index/catalog.jsonl\torgthread (catalog)\t"),
             "{log}"
         );
+    }
+
+    #[test]
+    fn each_finished_turn_notes_the_time_of_the_check_also_while_a_change_waits() {
+        let place = Place::new();
+        place.note("garden.md", "# Garden\n\nWater at dawn.\n");
+        let embedder = Recorder::new("m1");
+        let feed = Script::default();
+        with_live(&place, &embedder, &feed, |live, store| {
+            live.turn(at(0), WAIT).unwrap();
+            assert_eq!(
+                store.meta(key::CHECKED),
+                Some(at(0).as_second().to_string())
+            );
+            feed.0.borrow_mut().push_back(News::Changes(
+                vec![changed(&place, "garden.md")],
+                Some("cursor-1".into()),
+            ));
+            live.turn(at(10), WAIT).unwrap();
+            // Quiet, with the change still in its wait: the check is noted, while
+            // the vectors stay at the time the change was seen.
+            live.turn(at(60), WAIT).unwrap();
+            assert_eq!(
+                store.meta(key::CHECKED),
+                Some(at(60).as_second().to_string())
+            );
+            assert_eq!(store.meta(key::AS_OF), Some(at(10).as_second().to_string()));
+        });
     }
 
     #[test]

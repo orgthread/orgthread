@@ -21,6 +21,7 @@ use orgthread::screen;
 use orgthread::search::{self, Query};
 use orgthread::serve;
 use orgthread::settings::{self, program_folder};
+use orgthread::shelf;
 use orgthread::stop;
 use orgthread::storage::{Expect, LocalFolder, Storage, new_folders, still_there};
 use orgthread::store::{Store, key};
@@ -84,6 +85,9 @@ For a person:
   orgthread config                               the settings, on a screen
   orgthread config --check                       the settings, checked, as plain text
   orgthread catalog                              one full refresh of the catalog and its vectors
+  orgthread catalog --list <folder>              the rows of the catalog in a folder, at every depth,
+                                                 200 by default, with --max <n> up to 1000
+  orgthread catalog --file <path>                the full row of one .md or .org file
   orgthread catalog --compare <file> <file>      the rows that differ in two catalog files
 
 Options of write: --size <bytes> refuses text of any other length, so a cut-off
@@ -795,7 +799,16 @@ fn cmd_catalog(args: &[String]) -> Result<i32, String> {
     match args {
         [] => {}
         [flag, a, b] if flag == "--compare" => return compare_catalogs(&settings, a, b),
-        _ => return Err("catalog takes nothing, or --compare <file> <file>".into()),
+        [flag, ..] if flag == "--list" || flag == "--file" => {
+            return show_catalog(shelf::parse(args)?);
+        }
+        _ => {
+            return Err(
+                "catalog takes nothing, --list <folder> [--max <n>], --file <path>, \
+                 or --compare <file> <file>"
+                    .into(),
+            );
+        }
     }
     let folder = match catalog_folder_set() {
         Ok(folder) => folder,
@@ -826,11 +839,61 @@ fn cmd_catalog(args: &[String]) -> Result<i32, String> {
         Ok(counts) => counts,
         Err(reason) => return failed(reason),
     };
-    if let Err(reason) = store.set_meta(key::AS_OF, &now.as_second().to_string()) {
+    if let Err(reason) = store
+        .set_meta(key::AS_OF, &now.as_second().to_string())
+        .and_then(|()| orgthread::live::checked(&store, now))
+    {
         return failed(reason);
     }
     println!("full compare: {}", counts.line());
     Ok(if counts.failed > 0 { exit::FAILED } else { 0 })
+}
+
+/// The rows of the catalog for a folder, or the full row of one file. It only
+/// reads the store: it never writes, and never asks the storage.
+fn show_catalog(ask: shelf::Ask) -> Result<i32, String> {
+    let folder = match catalog_folder_set() {
+        Ok(folder) => folder,
+        Err(reason) => {
+            say(reason);
+            return Ok(exit::USAGE);
+        }
+    };
+    let file = meaning_db_file()?;
+    if !file.exists() {
+        println!("no catalog yet: the first refresh has not made it");
+        return Ok(0);
+    }
+    let store = match Store::open(&file) {
+        Ok(store) => store,
+        Err(reason) => return failed(reason),
+    };
+    let rules = catalog_rules();
+    let shelf = shelf::Shelf {
+        store: &store,
+        folder: &folder,
+        rules: &rules,
+        open: &door_opens,
+        zone: TimeZone::system(),
+    };
+    let now = jiff::Timestamp::now();
+    let answer = match &ask {
+        shelf::Ask::List(folder, max) => shelf.list(folder, *max, now),
+        shelf::Ask::File(path) => shelf.file(path, now),
+    };
+    let text = match answer {
+        Ok(text) => text,
+        Err((code, reason)) => {
+            say(reason);
+            return Ok(code);
+        }
+    };
+    let mut out = io::stdout();
+    if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        say(format!("could not hand over the catalog: {e}"));
+        return Ok(exit::FAILED);
+    }
+    Ok(0)
 }
 
 /// The differences of two catalog files, one line each. Exit code 4 when

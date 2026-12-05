@@ -74,9 +74,34 @@ A change of `ORGTHREAD_EMBED_MODEL` builds a second set of vectors beside the fi
 
 The catalog and the vectors live in one SQLite file, `state/meaning.sqlite` beside the program, or the file of `ORGTHREAD_MEANING_DB`. Its mode is 600. Delete it, and the next start builds it again from the files.
 
-- One row per note: the path, the title, the tags, the date, the time and size, the headings, the links and the summary.
+- One row per note: the path, the title, the tags, the date, the time and size, the headings, the links, the summary, and when its vectors were made.
 - One vector per piece. A piece is about one paragraph, with the heading above it. Short paragraphs under one heading join up to about 1,200 characters, and a long one is cut at 2,000.
 - A search compares the question with every vector of the model, in memory. With 20,000 pieces this reads about 80 MB from the store for each question.
+
+## Show the catalog
+
+The tool `catalog` of the remote server shows the rows of the catalog: for a folder, one line per file; for one file, its full row. It needs only `ORGTHREAD_CATALOG_FOLDER`, not the embedder. The same answers come from the command line, on the server:
+
+```
+orgthread catalog --list /notes
+```
+
+```
+/notes/garden/garden-index.md  2026-12-05 19:30  54 B  Garden
+/notes/garden/soil.md  2026-12-05 19:30  56 B  Soil
+/notes/garden/water.md  2026-12-05 19:30  110 B  Watering  when and how to water the beds
+/notes/kitchen/bread.org  2026-12-05 19:30  58 B  Bread
+
+catalog as of 19:30
+```
+
+- `--list <folder>` gives the files below a folder, at every depth, sorted by path: the path, the date of change, the size, the title and the summary. 200 lines by default, `--max <n>` up to 1000. More files give a last line such as `612 more: name a smaller folder`.
+- `--file <path>` gives the full row of one file: the title, the tags, the date, the change time, the size, the headings, the links, the summary, and when its vectors were made. A file that is not in the catalog gives one line, the same for every reason: `not in the catalog: only .md and .org files that are open to search are in it; use list or read`.
+- Both only read the store. They never write and never ask the storage, so they never start a refresh. The plain `orgthread catalog` is the full refresh.
+- Each row is checked again against the limits of today, as for `meaning`.
+- The last line, such as `catalog as of 19:30`, is the time of the last finished check of the catalog: a turn of the live loop, a full compare, or `orgthread catalog`. A quiet folder is still fresh. Before the first refresh, the answer is `no catalog yet`.
+
+The tool and its fields are in [mcp-api.md](mcp-api.md).
 
 ## The plain copy of the catalog
 

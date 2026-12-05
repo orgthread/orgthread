@@ -39,13 +39,16 @@ The device door offers only `list`, `read` and `patch`, with no `who`, and `list
 | | `who` | The name of this chat, the same one each time |
 | | `folder` | Optional: only this folder and its folders. The default is the whole catalog |
 | | `max` | Optional: the most hits to show, from 1 to 50. The default is 10. A number in text works too |
+| `catalog` | `who` | The name of this chat, the same one each time. Remote server only, with a catalog folder set |
+| | `path` | Optional: a folder, or one `.md` or `.org` file. The default is the whole catalog |
+| | `max` | Optional: the most lines of a folder, from 1 to 1000. The default is 200. A number in text works too |
 | `download` | `files` | A list of 1 to 25 full paths of files. Remote server only |
 | | `who` | The name of this chat, the same one each time |
 | `upload` | `files` | A list of 1 to 25 full paths, where the files will go. Remote server only |
 | | `who` | The name of this chat, the same one each time |
 | `version` | | No fields |
 
-The fields of `read` and `write` are all required, `file` and `who` of `patch` and `delete`, `pairs` and `who` of `copy` and `move`, with `from` and `to` in each pair, `text`, `folder` and `who` of `search`, and `question` and `who` of `meaning`. With the local folder, `file` and each folder must lie inside `ORGTHREAD_ROOT`. With Dropbox, they start at the root of the Dropbox: `/org/a.md`, or `org/a.md` as the log and `orgthread watch` show it. Both name the same file. A list may name the root itself: `/`.
+The fields of `read` and `write` are all required, `file` and `who` of `patch` and `delete`, `pairs` and `who` of `copy` and `move`, with `from` and `to` in each pair, `text`, `folder` and `who` of `search`, `question` and `who` of `meaning`, and `who` of `catalog`. With the local folder, `file` and each folder must lie inside `ORGTHREAD_ROOT`. With Dropbox, they start at the root of the Dropbox: `/org/a.md`, or `org/a.md` as the log and `orgthread watch` show it. Both name the same file. A list may name the root itself: `/`.
 
 `read` gives the exact text of the file, and notes what this name read.
 
@@ -124,6 +127,18 @@ A list notes nothing, so it needs no `who`.
 - Closed paths stay out. Each hit is checked again against the limits of today before it shows. A folder that is closed, or outside the folder of the catalog, is refused with code 2.
 - For an exact word, use `search`. `meaning` finds the topic, not the letters.
 - The log gets one line `searched-meaning`, with the folder, the name of the chat, and the number of files in the answer. The question never goes to the log, as it can be health data. It goes to the embedder, as it must become a vector.
+
+`catalog` shows the catalog that search by meaning keeps: one row of facts per note. Only the remote server gives it, and only when the owner set `ORGTHREAD_CATALOG_FOLDER`. It needs no embedder, as the catalog holds no vectors. The local server never gives it.
+
+- It only reads the rows that the server keeps up to date. It never writes, and never asks the storage. So it is 2 to 3 minutes behind a change, and a full compare each night catches what was missed.
+- A folder gives one line per file below it, at every depth, sorted by path: the path, the date of change, the size, the title and the summary. With no `path`, it gives the whole catalog.
+- 200 lines by default, or up to `max`, at most 1000. When there are more, the last line says how many, such as `612 more: name a smaller folder`.
+- A `path` whose last part has a dot, such as `/notes/garden/water.md`, names one file. It gives the full row of that file: the title, the tags, the date, the change time, the size, the headings, the links, the summary, and when its vectors were made.
+- Only `.md` and `.org` files are in the catalog, and never the paths of `ORGTHREAD_CATALOG_SKIP`. Each row is checked again against the limits of today before it shows, so a closed path never shows, also while its old row is still there. A folder that is closed, or outside the folder of the catalog, is refused with code 2.
+- A file that is not in the catalog gets one line, `not in the catalog: only .md and .org files that are open to search are in it; use list or read`, with code 0. The line is the same for every reason, so it never says whether a path is closed.
+- The last line says how fresh the catalog is: `catalog as of 15:42`, with the date when it is not today. It is the time of the last finished check of the catalog, not of the last change, so a quiet folder is still fresh.
+- For files that are not `.md` or `.org`, use `list`. For the text of a file, use `read`.
+- It writes no log line, as it reads only the copy on the server.
 
 `delete` removes one file, and only the version that this name saw:
 
@@ -403,6 +418,45 @@ The log line:
 
 ```
 2026-12-04 15:57:57Z	searched-meaning	/notes	chat a	-	-	2
+```
+
+### `catalog`
+
+Here the catalog covered `/notes`, with `ORGTHREAD_CATALOG_SUMMARY=-index.md`. The index file `notes/garden/garden-index.md` gave the note on watering its summary.
+
+```json
+{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"catalog","arguments":{"path":"/notes","who":"chat a"}}}
+```
+
+The text of the answer:
+
+```
+/notes/garden/garden-index.md  2026-12-05 19:30  54 B  Garden
+/notes/garden/soil.md  2026-12-05 19:30  56 B  Soil
+/notes/garden/water.md  2026-12-05 19:30  110 B  Watering  when and how to water the beds
+/notes/kitchen/bread.org  2026-12-05 19:30  58 B  Bread
+
+catalog as of 19:30
+```
+
+With `"path":"/notes/garden/water.md"`, the text of the answer is the full row:
+
+```
+/notes/garden/water.md
+title: Watering
+tags: none
+date: none
+changed: 2026-12-05 19:30
+size: 110 B, 110 bytes
+headings:
+  Watering
+  Dry weeks
+links:
+  soil
+summary: when and how to water the beds
+vectors: none yet
+
+catalog as of 19:30
 ```
 
 ### `patch`

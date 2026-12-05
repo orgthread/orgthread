@@ -36,6 +36,7 @@ pub mod screen;
 pub mod search;
 pub mod serve;
 pub mod settings;
+pub mod shelf;
 pub mod stop;
 pub mod storage;
 pub mod store;

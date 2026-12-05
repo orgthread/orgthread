@@ -570,7 +570,7 @@ pub const ALL: [Setting; 50] = [
         "none: no catalog and no vectors",
         Both,
         Meaning,
-        "The folder that the catalog covers, from the root, such as /notes: one line of facts per .md and .org file. serve --http keeps it up to date as files change, and with ORGTHREAD_EMBED_URL also the vectors. Only paths open to this door get a line.",
+        "The folder that the catalog covers, from the root, such as /notes: one line of facts per .md and .org file. serve --http keeps it up to date as files change, and with ORGTHREAD_EMBED_URL also the vectors, and lists the tool catalog. Only paths open to this door get a line.",
     ),
     setting(
         CATALOG_FILE,

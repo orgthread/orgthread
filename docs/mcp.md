@@ -100,7 +100,7 @@ Each POST to `/mcp` gets one JSON answer. There is no session and no stream. A r
 
 ### Search by meaning
 
-With `ORGTHREAD_EMBED_URL` and `ORGTHREAD_CATALOG_FOLDER` set, the remote server also gives the tool `meaning`, and keeps the catalog and its vectors up to date while it runs. Before it answers the first request, it deletes the rows of every path that the limits or `ORGTHREAD_CATALOG_SKIP` close now. How it works is in [meaning.md](meaning.md).
+With `ORGTHREAD_EMBED_URL` and `ORGTHREAD_CATALOG_FOLDER` set, the remote server also gives the tool `meaning`, and keeps the catalog and its vectors up to date while it runs. Before it answers the first request, it deletes the rows of every path that the limits or `ORGTHREAD_CATALOG_SKIP` close now. With `ORGTHREAD_CATALOG_FOLDER` set, also with no embedder, it gives the tool `catalog`, which shows the rows of the catalog. How it works is in [meaning.md](meaning.md).
 
 ### Links for files that are not text
 

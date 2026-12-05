@@ -306,15 +306,26 @@ fn caller(login: &Login, bearer: &str) -> Option<String> {
 }
 
 /// The tools a call line may name. Any other name shows as `?`.
-const TOOL_NAMES: [&str; 12] = [
+const TOOL_NAMES: [&str; 13] = [
     "read", "write", "patch", "download", "upload", "version", "delete", "copy", "move", "search",
-    "list", "meaning",
+    "list", "meaning", "catalog",
 ];
 
 /// True when this door offers search by meaning: only the remote door, and
 /// only when the settings name an embedder and a catalog folder.
 fn meaning_offered(remote: bool) -> bool {
     remote && crate::settings::embed_url().is_some() && crate::settings::catalog_folder().is_some()
+}
+
+/// True when this door offers the tool `catalog`: only the remote door, and
+/// only when the settings name a catalog folder. It needs no embedder, as the
+/// catalog holds no vectors.
+fn catalog_offered(remote: bool) -> bool {
+    offers_catalog(remote, crate::settings::catalog_folder().is_some())
+}
+
+fn offers_catalog(remote: bool, catalog_folder: bool) -> bool {
+    remote && catalog_folder
 }
 
 /// The methods a call line may name. Any other shows as `?`.
@@ -409,6 +420,11 @@ pub(crate) fn greeting(params: &Value) -> Value {
 }
 
 fn tools(remote: bool) -> Value {
+    tools_with(remote, meaning_offered(remote), catalog_offered(remote))
+}
+
+/// The tools of a door, with the tools of the catalog as the settings allow.
+fn tools_with(remote: bool, meaning: bool, catalog: bool) -> Value {
     let file = json!({"type": "string", "description": "The full path of the file. On a server, from the root of the Dropbox: /org/a.md"});
     let who = json!({
         "type": "string",
@@ -643,8 +659,11 @@ fn tools(remote: bool) -> Value {
         if remote {
             list.extend(transfer_tools());
         }
-        if meaning_offered(remote) {
+        if meaning {
             list.push(meaning_tool());
+        }
+        if catalog {
+            list.push(catalog_tool());
         }
         list.push(json!({
             "name": "version",
@@ -707,6 +726,71 @@ fn meaning_tool() -> Value {
             "required": ["question", "who"],
         },
     })
+}
+
+fn catalog_tool() -> Value {
+    json!({
+        "name": "catalog",
+        "description": "Shows the catalog of the notes, kept for search by meaning. For a \
+            folder: one line per file below it, at every depth, sorted by path, with the \
+            path, the date of change, the size, the title and the summary. For one file: \
+            its full row, with the title, tags, date, change time, size, headings, links, \
+            summary, and when its vectors were made. Only .md and .org files are in it, \
+            and never the folders the owner leaves out or the closed paths. 200 lines by \
+            default, max up to 1000. It is 2 to 3 minutes behind a change, and the last \
+            line says how fresh it is, such as \"catalog as of 15:42\". For other files, \
+            use list. For the text of a file, use read.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "A folder or one .md or .org file, from the root of the Dropbox: /org/notes. All of the catalog by default"},
+                "max": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": crate::shelf::MOST,
+                    "description": "The most lines of a folder, from 1 to 1000: 200 by default",
+                },
+                "who": {"type": "string", "description": "The name of this chat, the same one each time"},
+            },
+            "required": ["who"],
+        },
+    })
+}
+
+/// The command line of the tool `catalog`. It always holds `--list` or
+/// `--file`, so a tool call can never start the full refresh, which is the
+/// plain `orgthread catalog`. A path that names a file, such as `a.md`, asks
+/// for its row; any other path, or none, asks for a folder.
+fn catalog_args(params: &Value) -> Result<Vec<String>, (i32, String)> {
+    let wrong = |what: &str| (INVALID_PARAMS, format!("catalog needs {what}"));
+    let arguments = &params["arguments"];
+    if !arguments["who"].is_string() {
+        return Err(wrong("who, as text"));
+    }
+    let path = match &arguments["path"] {
+        Value::Null => "/".to_string(),
+        Value::String(path) if path.trim().is_empty() => "/".to_string(),
+        Value::String(path) => path.clone(),
+        _ => return Err(wrong("path, as text")),
+    };
+    let most = crate::shelf::MOST;
+    let max = match &arguments["max"] {
+        Value::Null => None,
+        value => match loose(value).and_then(|n| n.parse::<u64>().ok()) {
+            Some(n) if (1..=most as u64).contains(&n) => Some(n),
+            _ => return Err(wrong(&format!("max as a number from 1 to {most}"))),
+        },
+    };
+    let mut args = vec!["catalog".to_string()];
+    if crate::shelf::names_a_file(&path) {
+        args.extend(["--file".into(), path]);
+    } else {
+        args.extend(["--list".into(), path]);
+        if let Some(n) = max {
+            args.extend(["--max".into(), n.to_string()]);
+        }
+    }
+    Ok(args)
 }
 
 /// The command line of a search by meaning. The question comes after `--`, so
@@ -947,6 +1031,14 @@ fn call(params: &Value, exe: &Path, remote: Option<&Remote>) -> Result<Value, (i
                 return Err((INVALID_PARAMS, "there is no tool meaning".into()));
             }
             let owned = meaning_args(params)?;
+            let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+            return Ok(result(name, start(exe, &args, None)));
+        }
+        Some("catalog") => {
+            if !catalog_offered(remote.is_some()) {
+                return Err((INVALID_PARAMS, "there is no tool catalog".into()));
+            }
+            let owned = catalog_args(params)?;
             let args: Vec<&str> = owned.iter().map(String::as_str).collect();
             return Ok(result(name, start(exe, &args, None)));
         }
@@ -1403,8 +1495,83 @@ mod tests {
         if !meaning_offered(true) {
             known.retain(|t| t != "meaning");
         }
+        if !catalog_offered(true) {
+            known.retain(|t| t != "catalog");
+        }
         known.sort();
         assert_eq!(listed, known);
+    }
+
+    fn names(tools: Value) -> Vec<String> {
+        tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn catalog_is_listed_only_on_the_remote_door_with_a_catalog_folder_also_with_no_embedder() {
+        assert!(offers_catalog(true, true));
+        assert!(!offers_catalog(true, false));
+        assert!(!offers_catalog(false, true));
+        let listed = |remote, meaning, catalog| names(tools_with(remote, meaning, catalog));
+        // The remote door with a catalog folder and no embedder: catalog, no meaning.
+        let remote = listed(true, false, offers_catalog(true, true));
+        assert!(remote.contains(&"catalog".to_string()), "{remote:?}");
+        assert!(!remote.contains(&"meaning".to_string()), "{remote:?}");
+        // The local door never lists it.
+        let local = listed(false, false, offers_catalog(false, true));
+        assert!(!local.contains(&"catalog".to_string()), "{local:?}");
+        assert!(!listed(true, false, offers_catalog(true, false)).contains(&"catalog".to_string()));
+    }
+
+    fn catalog_call(arguments: Value) -> Result<Vec<String>, (i32, String)> {
+        catalog_args(&json!({"name": "catalog", "arguments": arguments}))
+    }
+
+    #[test]
+    fn a_tool_call_never_starts_the_full_refresh() {
+        for arguments in [
+            json!({"who": "me"}),
+            json!({"who": "me", "path": ""}),
+            json!({"who": "me", "path": "/"}),
+            json!({"who": "me", "path": "/org/health"}),
+            json!({"who": "me", "path": "/org/health/a.md"}),
+            json!({"who": "me", "path": "--compare"}),
+            json!({"who": "me", "path": "/org/x", "max": 5}),
+        ] {
+            let args = catalog_call(arguments.clone()).unwrap();
+            assert_eq!(args[0], "catalog");
+            assert!(
+                args[1] == "--list" || args[1] == "--file",
+                "{arguments}: {args:?}"
+            );
+            // The command reads the value after a flag as its value, always.
+            assert!(crate::shelf::parse(&args[1..]).is_ok(), "{args:?}");
+        }
+        assert_eq!(
+            catalog_call(json!({"who": "me", "path": "/org/health/a.md"})).unwrap(),
+            ["catalog", "--file", "/org/health/a.md"]
+        );
+        assert_eq!(
+            catalog_call(json!({"who": "me"})).unwrap(),
+            ["catalog", "--list", "/"]
+        );
+    }
+
+    #[test]
+    fn max_of_the_tool_goes_up_to_1000_and_is_refused_above() {
+        assert_eq!(
+            catalog_call(json!({"who": "me", "path": "/org", "max": "1000"})).unwrap(),
+            ["catalog", "--list", "/org", "--max", "1000"]
+        );
+        for max in [json!(0), json!(1001), json!("many")] {
+            let refused = catalog_call(json!({"who": "me", "max": max})).unwrap_err();
+            assert_eq!(refused.0, INVALID_PARAMS);
+        }
+        assert!(catalog_call(json!({"path": "/org"})).is_err());
     }
 
     fn fields(message: Value, reply: Option<Value>) -> (&'static str, String) {
