@@ -170,12 +170,30 @@ fn last_sunday_one_utc(year: i64, month: i64) -> i64 {
 /// UTC+2, from the last Sunday of March 01:00 UTC to the last Sunday of
 /// October 01:00 UTC, the EU rule. It needs no file of time zones.
 pub fn vienna_date(seconds: u64) -> String {
+    let local = vienna_seconds(seconds);
+    let (y, m, d) = civil_from_days(local.div_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The date and time in Europe/Vienna, as YYYY-MM-DD HH:MM, by the same rule
+/// as `vienna_date`.
+pub fn vienna_time(seconds: u64) -> String {
+    let local = vienna_seconds(seconds);
+    let minute = local.rem_euclid(86_400) / 60;
+    format!(
+        "{} {:02}:{:02}",
+        vienna_date(seconds),
+        minute / 60,
+        minute % 60
+    )
+}
+
+/// The seconds since 1970 of the clock in Vienna.
+fn vienna_seconds(seconds: u64) -> i64 {
     let at = seconds as i64;
     let (year, _, _) = civil_from_days(at.div_euclid(86_400));
     let summer = at >= last_sunday_one_utc(year, 3) && at < last_sunday_one_utc(year, 10);
-    let local = at + if summer { 7_200 } else { 3_600 };
-    let (y, m, d) = civil_from_days(local.div_euclid(86_400));
-    format!("{y:04}-{m:02}-{d:02}")
+    at + if summer { 7_200 } else { 3_600 }
 }
 
 // The rules of the paths.

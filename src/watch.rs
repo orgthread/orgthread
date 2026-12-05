@@ -51,6 +51,9 @@ pub struct Snapshot {
     pub entries: Vec<Entry>,
     /// What could not be read, to show on the screen.
     pub problems: Vec<String>,
+    /// The same problems with no disk path: what could not be read, and the
+    /// kind of error. The tool `watch` shows these.
+    pub faults: Vec<(&'static str, io::ErrorKind)>,
 }
 
 /// One log line, or `None` when it does not have the seven fields. An 8th field
@@ -111,9 +114,11 @@ pub fn snapshot(lock_dir: &Path, log: &Path) -> Snapshot {
     match read_tail(log) {
         Ok(text) => snap.entries = text.lines().filter_map(parse_line).collect(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => snap
-            .problems
-            .push(format!("the log {}: {e}", log.display())),
+        Err(e) => {
+            snap.faults.push(("the log", e.kind()));
+            snap.problems
+                .push(format!("the log {}: {e}", log.display()));
+        }
     }
     match fs::read_dir(lock_dir) {
         Ok(dir) => {
@@ -144,9 +149,11 @@ pub fn snapshot(lock_dir: &Path, log: &Path) -> Snapshot {
                 }
             }
         }
-        Err(e) => snap
-            .problems
-            .push(format!("the lock folder {}: {e}", lock_dir.display())),
+        Err(e) => {
+            snap.faults.push(("the lock folder", e.kind()));
+            snap.problems
+                .push(format!("the lock folder {}: {e}", lock_dir.display()));
+        }
     }
     snap.locks.sort_by(|a, b| a.path.cmp(&b.path));
     snap.left_behind.sort();
@@ -195,6 +202,124 @@ pub fn ago(time: &str) -> String {
 /// True for an outcome that wrote a new text: a write, a patch or a revert.
 pub fn is_written(outcome: &str) -> bool {
     outcome == "written" || outcome == "patched" || outcome == crate::revert::WORD
+}
+
+/// True for an outcome that the screen shows in blue: a new text, a copy, a
+/// move or a change of a setting. Every other outcome is orange. The screen,
+/// the tool `watch` and the card of the chat follow this one rule.
+pub fn is_blue(outcome: &str) -> bool {
+    is_written(outcome) || matches!(outcome, "copied" | "moved" | "configured")
+}
+
+// The tool `watch` of a chat.
+
+/// The rows of the tool `watch` by default, and the most a call may ask for.
+pub const CHAT_ROWS: usize = 30;
+pub const CHAT_MOST: usize = 200;
+/// The most signs of the who text in a row of the tool.
+pub const WHO_MOST: usize = 80;
+
+/// One row of the tool `watch`: never the text of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatRow {
+    /// The date and time in Vienna, such as `2026-12-05 21:10`.
+    pub time: String,
+    /// How long ago, such as `4 min`.
+    pub ago: String,
+    pub outcome: String,
+    /// The size in bytes, or empty.
+    pub size: String,
+    pub path: String,
+    /// The source of a copy or the old name of a move, with `/` at its start.
+    pub from: Option<String>,
+    /// The who text, at most `WHO_MOST` signs.
+    pub who: String,
+}
+
+/// A lock of an open path, for the tool: no holder text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatLock {
+    pub path: String,
+    pub age: String,
+    pub stale: bool,
+}
+
+/// What the tool `watch` shows: the rows and locks of the paths that the
+/// limits of the door open, newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatWatch {
+    /// Every open row of the end of the log, newest first.
+    pub rows: Vec<ChatRow>,
+    pub locks: Vec<ChatLock>,
+    /// The count of the files that a write left in the lock folder.
+    pub leftover: usize,
+    /// What could not be read, with no disk path.
+    pub problems: Vec<String>,
+}
+
+/// The who text, cut to `WHO_MOST` signs.
+pub fn short_who(who: &str) -> String {
+    if who.chars().count() <= WHO_MOST {
+        return who.to_string();
+    }
+    let cut: String = who.chars().take(WHO_MOST - 1).collect();
+    format!("{cut}…")
+}
+
+/// The snapshot as the tool `watch` shows it. `opens` is the check of the
+/// tool `read`: a row stays only when it opens the path, the source of a copy
+/// and the old name of a move. A lock stays only when it opens its path. The
+/// names of the files left in the lock folder never show, only their count.
+/// `now` is the time in seconds since 1970.
+pub fn for_chat(snap: &Snapshot, opens: &dyn Fn(&str) -> bool, now: u64) -> ChatWatch {
+    let open = |entry: &Entry| {
+        opens(&entry.path)
+            && entry.copy_from.as_deref().is_none_or(opens)
+            && entry.move_from.as_deref().is_none_or(opens)
+    };
+    let rows = snap
+        .entries
+        .iter()
+        .rev()
+        .filter(|e| open(e))
+        .map(|e| {
+            let then = seconds_of(&e.time);
+            ChatRow {
+                time: then.map_or_else(|| "?".to_string(), crate::device::vienna_time),
+                ago: then.map_or_else(|| "?".to_string(), |t| short_age(now.saturating_sub(t))),
+                outcome: e.outcome.clone(),
+                size: e.size.clone(),
+                path: e.path.clone(),
+                from: e
+                    .copy_from
+                    .as_ref()
+                    .or(e.move_from.as_ref())
+                    .map(|f| format!("/{f}")),
+                who: short_who(&e.who),
+            }
+        })
+        .collect();
+    let locks = snap
+        .locks
+        .iter()
+        .filter(|l| opens(&l.path))
+        .map(|l| ChatLock {
+            path: l.path.clone(),
+            age: short_age(l.age.as_secs()),
+            stale: l.stale,
+        })
+        .collect();
+    let problems = snap
+        .faults
+        .iter()
+        .map(|(what, kind)| format!("{what} could not be read: {kind}"))
+        .collect();
+    ChatWatch {
+        rows,
+        locks,
+        leftover: snap.left_behind.len(),
+        problems,
+    }
 }
 
 /// The reason in plain words, for this entry: a delete, a copy and a move have
@@ -730,5 +855,117 @@ mod tests {
         assert!(s.entries.len() < 10_000);
         assert!(s.entries.iter().all(|e| e.outcome == "written"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The check of the tool `read` with these rules: `org/private` closed,
+    /// `org/private/open` open again, and only `org` allowed.
+    fn opens(path: &str) -> bool {
+        crate::write::check_limits(path, false, "org", "org/private, !org/private/open", "").is_ok()
+    }
+
+    #[test]
+    fn the_tool_shows_only_the_rows_and_locks_of_open_paths() {
+        let line = |outcome: &str, path: &str, eighth: &str| {
+            let tail = if eighth.is_empty() {
+                String::new()
+            } else {
+                format!("\t{eighth}")
+            };
+            format!("2026-12-05 20:00:00Z\t{outcome}\t{path}\tchat\t-\tabc\t3{tail}")
+        };
+        let entries: Vec<Entry> = [
+            line("written", "org/a.md", ""),
+            line("written", "org/private/old.md", ""),
+            line("patched", "org/private/open/b.md", ""),
+            line("written", "elsewhere/c.md", ""),
+            line("copied", "org/copy.md", "/org/private/source.md"),
+            line("move-done", "org/moved.md", "/org/private/old-name.md"),
+            line("moved", "org/private/new.md", "/org/d.md"),
+            line("copied", "org/e.md", "/org/f.md"),
+        ]
+        .iter()
+        .filter_map(|l| parse_line(l))
+        .collect();
+        assert_eq!(entries.len(), 8);
+        let snap = Snapshot {
+            entries,
+            locks: ["org/a.md", "org/private/x.md"]
+                .map(|path| Lock {
+                    path: path.to_string(),
+                    holder: "orgthread chat 20:00 pid 7".to_string(),
+                    age: Duration::from_secs(90),
+                    stale: false,
+                })
+                .to_vec(),
+            left_behind: vec!["org--private--x.md.7.rescue".into(), "y.tmp".into()],
+            ..Snapshot::default()
+        };
+        let seen = for_chat(&snap, &opens, seconds_of("2026-12-05 20:05:00Z").unwrap());
+        let paths: Vec<&str> = seen.rows.iter().map(|r| r.path.as_str()).collect();
+        // Newest first: the last line of the log is the first row.
+        assert_eq!(paths, ["org/e.md", "org/private/open/b.md", "org/a.md"]);
+        assert_eq!(seen.rows[0].from.as_deref(), Some("/org/f.md"));
+        assert_eq!(seen.rows[2].time, "2026-12-05 21:00");
+        assert_eq!(seen.rows[2].ago, "5 min");
+        let locks: Vec<&str> = seen.locks.iter().map(|l| l.path.as_str()).collect();
+        assert_eq!(locks, ["org/a.md"]);
+        assert_eq!(seen.locks[0].age, "1 min");
+        // The leftover files show only as a count, never by name.
+        assert_eq!(seen.leftover, 2);
+        let all = format!("{seen:?}");
+        assert!(
+            !all.contains("private/x") && !all.contains("rescue"),
+            "{all}"
+        );
+        assert!(!all.contains("pid 7"), "the holder text stays out: {all}");
+    }
+
+    #[test]
+    fn a_problem_of_the_tool_names_no_disk_path() {
+        let root = std::env::temp_dir().join(format!("orgthread-chat-{}", std::process::id()));
+        let snap = snapshot(&root.join("no-locks"), &root.join("no-log"));
+        assert!(snap.problems[0].contains(root.to_str().unwrap()));
+        let seen = for_chat(&snap, &|_: &str| true, 0);
+        assert_eq!(
+            seen.problems,
+            ["the lock folder could not be read: entity not found"]
+        );
+    }
+
+    #[test]
+    fn the_who_text_of_a_row_is_cut_at_80_signs() {
+        assert_eq!(short_who("chat"), "chat");
+        let long = "ä".repeat(200);
+        let cut = short_who(&long);
+        assert_eq!(cut.chars().count(), WHO_MOST);
+        assert!(cut.ends_with('…'));
+        assert_eq!(short_who(&"a".repeat(80)), "a".repeat(80));
+    }
+
+    #[test]
+    fn blue_and_orange_follow_one_rule() {
+        let blue = [
+            "written",
+            "patched",
+            "reverted",
+            "copied",
+            "moved",
+            "configured",
+        ];
+        for word in blue {
+            assert!(is_blue(word), "{word}");
+        }
+        for word in [
+            "deleted",
+            "locked",
+            "changed",
+            "misfit",
+            "not-allowed",
+            "move-done",
+            "made-folder",
+            "searched",
+        ] {
+            assert!(!is_blue(word), "{word}");
+        }
     }
 }

@@ -215,7 +215,47 @@ impl Group {
     }
 }
 
-/// One setting of the list.
+/// How a chat sees a setting through the MCP tool `config`, and the terminal
+/// through `config --check`. Each entry of the list names one: there is no
+/// default, so a new entry without a mark does not compile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chat {
+    /// The value shows as it is.
+    Shown,
+    /// The value shows with its private parts masked: the home folder of a
+    /// path as `~`, and the user, the password and the query of an address.
+    /// A wrong value never repeats the value.
+    Masked,
+    /// Only `set` or `not set` shows. Every secret is hidden.
+    Hidden,
+}
+
+impl Chat {
+    pub fn word(self) -> &'static str {
+        match self {
+            Chat::Shown => "shown",
+            Chat::Masked => "masked",
+            Chat::Hidden => "hidden",
+        }
+    }
+}
+
+/// One setting of the list. Each entry names its chat view mark: with it, an
+/// entry compiles,
+///
+/// ```
+/// use orgthread::settings::{Chat, Doors, Group, Kind, Setting};
+/// let _ = Setting { name: "ORGTHREAD_NEW", kind: Kind::Name, default: "", doors: Doors::Both,
+///     group: Group::Basics, secret: false, chat: Chat::Shown, help: "" };
+/// ```
+///
+/// and without it, it does not:
+///
+/// ```compile_fail
+/// use orgthread::settings::{Doors, Group, Kind, Setting};
+/// let _ = Setting { name: "ORGTHREAD_NEW", kind: Kind::Name, default: "", doors: Doors::Both,
+///     group: Group::Basics, secret: false, help: "" };
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct Setting {
     pub name: &'static str,
@@ -226,6 +266,8 @@ pub struct Setting {
     pub group: Group,
     /// A secret is never shown: only "set" or "not set".
     pub secret: bool,
+    /// How a chat and `config --check` see the value.
+    pub chat: Chat,
     /// One sentence or two: what the setting does.
     pub help: &'static str,
 }
@@ -236,6 +278,7 @@ const fn setting(
     default: &'static str,
     doors: Doors,
     group: Group,
+    chat: Chat,
     help: &'static str,
 ) -> Setting {
     Setting {
@@ -245,11 +288,20 @@ const fn setting(
         doors,
         group,
         secret: false,
+        chat,
         help,
     }
 }
 
-const fn secret(name: &'static str, kind: Kind, doors: Doors, help: &'static str) -> Setting {
+const fn secret(
+    name: &'static str,
+    kind: Kind,
+    doors: Doors,
+    chat: Chat,
+    help: &'static str,
+) -> Setting {
+    // A secret marked otherwise stops the build.
+    assert!(matches!(chat, Chat::Hidden), "a secret is always hidden");
     Setting {
         name,
         kind,
@@ -257,10 +309,12 @@ const fn secret(name: &'static str, kind: Kind, doors: Doors, help: &'static str
         doors,
         group: Group::Secrets,
         secret: true,
+        chat,
         help,
     }
 }
 
+use Chat::{Hidden, Masked, Shown};
 use Doors::{Both, Dropbox as DropboxDoor, Local};
 use Group::{
     Basics, Device, Dropbox as DropboxGroup, FoldersAndLogs, Limits, Meaning, Server, Sizes,
@@ -274,6 +328,7 @@ pub const ALL: [Setting; 50] = [
         "owner",
         Both,
         Basics,
+        Shown,
         "Your name, for the log lines of a revert in watch and of a change in config: <name> (watch), <name> (config).",
     ),
     setting(
@@ -282,6 +337,7 @@ pub const ALL: [Setting; 50] = [
         "local",
         Both,
         Basics,
+        Shown,
         "dropbox: use the Dropbox API, with paths from its root, such as /org/a.md. It keeps no copies on the disk. local: a folder on this machine.",
     ),
     setting(
@@ -290,6 +346,7 @@ pub const ALL: [Setting; 50] = [
         "~/Library/CloudStorage/Dropbox",
         Local,
         FoldersAndLogs,
+        Masked,
         "The folder that all paths live in.",
     ),
     setting(
@@ -298,6 +355,7 @@ pub const ALL: [Setting; 50] = [
         ".locks beside the program",
         Both,
         FoldersAndLogs,
+        Masked,
         "The locks of orgthread, on this machine only. A path that does not start with / starts at the folder of the program. For a local folder, keep it on the same disk as ORGTHREAD_ROOT.",
     ),
     setting(
@@ -306,6 +364,7 @@ pub const ALL: [Setting; 50] = [
         "state/writes.log beside the program",
         Both,
         FoldersAndLogs,
+        Masked,
         "The log file: one line per write, refusal and change of a setting, never a text. The sign-in log of serve --http goes into its folder, one file per month: door-YYYY-MM.log.",
     ),
     setting(
@@ -314,6 +373,7 @@ pub const ALL: [Setting; 50] = [
         "state/reads beside the program",
         Both,
         FoldersAndLogs,
+        Masked,
         "The notes of what each name read.",
     ),
     setting(
@@ -322,6 +382,7 @@ pub const ALL: [Setting; 50] = [
         "state/versions beside the program",
         Local,
         FoldersAndLogs,
+        Masked,
         "A copy of each version written, for 30 days, for the diff screen and the revert of watch.",
     ),
     setting(
@@ -330,6 +391,7 @@ pub const ALL: [Setting; 50] = [
         "all",
         Both,
         Limits,
+        Shown,
         "Comma-separated folders or files that a door may touch.",
     ),
     setting(
@@ -338,6 +400,7 @@ pub const ALL: [Setting; 50] = [
         "none",
         Both,
         Limits,
+        Shown,
         "Comma-separated folders or files that a door may not touch. A path with ! in front opens a path inside them again. The rule with the most parts wins.",
     ),
     setting(
@@ -346,6 +409,7 @@ pub const ALL: [Setting; 50] = [
         "none",
         Both,
         Limits,
+        Shown,
         "Comma-separated folders or files that a door may only read.",
     ),
     setting(
@@ -354,6 +418,7 @@ pub const ALL: [Setting; 50] = [
         "none",
         Both,
         Limits,
+        Shown,
         "Comma-separated folders where a file that is not text may go, by upload, copy or move.",
     ),
     setting(
@@ -362,6 +427,7 @@ pub const ALL: [Setting; 50] = [
         "none, so every delete is refused",
         Both,
         Limits,
+        Shown,
         "Comma-separated folders where delete may remove a file.",
     ),
     setting(
@@ -370,6 +436,7 @@ pub const ALL: [Setting; 50] = [
         "not set, so move has only the other limits",
         Both,
         Limits,
+        Shown,
         "Comma-separated folders. When set, move needs both names in them.",
     ),
     setting(
@@ -378,6 +445,7 @@ pub const ALL: [Setting; 50] = [
         "not set, so any new folder is made",
         Both,
         Limits,
+        Shown,
         "Comma-separated folders: no new folder may appear directly inside them, for write, upload, copy and move. Deeper new folders are fine. / stands for the root.",
     ),
     setting(
@@ -386,6 +454,7 @@ pub const ALL: [Setting; 50] = [
         "250",
         Both,
         Sizes,
+        Shown,
         "The largest download, in MB of 1,000,000 bytes.",
     ),
     setting(
@@ -394,6 +463,7 @@ pub const ALL: [Setting; 50] = [
         "20",
         Both,
         Sizes,
+        Shown,
         "The largest upload, in MB of 1,000,000 bytes.",
     ),
     setting(
@@ -402,6 +472,7 @@ pub const ALL: [Setting; 50] = [
         "25",
         Both,
         Sizes,
+        Shown,
         "With Dropbox, the largest zip of a search, in MB. With a local folder, the largest file that a search reads.",
     ),
     setting(
@@ -410,6 +481,7 @@ pub const ALL: [Setting; 50] = [
         "https://api.dropboxapi.com",
         DropboxDoor,
         DropboxGroup,
+        Masked,
         "The address of the Dropbox API. Change it only for a test.",
     ),
     setting(
@@ -418,6 +490,7 @@ pub const ALL: [Setting; 50] = [
         "https://content.dropboxapi.com",
         DropboxDoor,
         DropboxGroup,
+        Masked,
         "The address of the Dropbox content API. Change it only for a test.",
     ),
     setting(
@@ -426,6 +499,7 @@ pub const ALL: [Setting; 50] = [
         "https://notify.dropboxapi.com",
         DropboxDoor,
         DropboxGroup,
+        Masked,
         "The address of the Dropbox long poll, which tells serve --http that a file changed. Change it only for a test.",
     ),
     setting(
@@ -434,6 +508,7 @@ pub const ALL: [Setting; 50] = [
         "none, required by serve --http",
         Both,
         Server,
+        Masked,
         "The public address of serve --http, with its secret path. The screen and config --check show its host and the length of the path, never the path.",
     ),
     setting(
@@ -442,6 +517,7 @@ pub const ALL: [Setting; 50] = [
         "state/logins.json beside the program",
         Both,
         Server,
+        Masked,
         "The logins of a door over a restart: hashes of its tokens, no raw token and no text of a note.",
     ),
     setting(
@@ -450,6 +526,7 @@ pub const ALL: [Setting; 50] = [
         "no: only 127.0.0.1, [::1] and localhost",
         Both,
         Server,
+        Shown,
         "yes: let serve --http listen on an address that others can reach, with no encryption.",
     ),
     setting(
@@ -458,6 +535,7 @@ pub const ALL: [Setting; 50] = [
         "none, required by serve --http --device",
         Both,
         Device,
+        Shown,
         "The app of a device door, such as reader: small letters, digits and -. Each app gets its own door, in its own folder with its own .env. A token is for one app on one device.",
     ),
     setting(
@@ -466,6 +544,7 @@ pub const ALL: [Setting; 50] = [
         "none",
         Both,
         Device,
+        Shown,
         "Comma-separated folders that a device may read and list, with all they hold. Each from the root, with / at both ends, such as /books/. * stands for any part of one folder name: /books/*/ opens each folder in /books/, but no file directly in it, and a list of /books/ shows only its folders. Capitals count.",
     ),
     setting(
@@ -474,6 +553,7 @@ pub const ALL: [Setting; 50] = [
         "none",
         Both,
         Device,
+        Shown,
         "Comma-separated files that a device may read and patch, never make. Each from the root, such as /notes/progress-*.md, where * stands for any part of one name. Capitals count.",
     ),
     setting(
@@ -482,6 +562,7 @@ pub const ALL: [Setting; 50] = [
         "none",
         Both,
         Device,
+        Shown,
         "Comma-separated folders that a device may only list: the names, sizes, times and fingerprints of what they hold, never the text of a file. In the form of ORGTHREAD_DEVICE_READ, such as /lessons/. A read or a patch of a file in them is refused, also where ORGTHREAD_DEVICE_READ or ORGTHREAD_DEVICE_PATCH names it.",
     ),
     setting(
@@ -490,6 +571,7 @@ pub const ALL: [Setting; 50] = [
         "every read",
         Both,
         Device,
+        Shown,
         "Comma-separated files whose reads count for the read cap, in the form of ORGTHREAD_DEVICE_PATCH, such as /books/*/chapter-*.txt.",
     ),
     setting(
@@ -498,6 +580,7 @@ pub const ALL: [Setting; 50] = [
         "8",
         Both,
         Device,
+        Shown,
         "The most capped reads of one device in 60 minutes. Above it the door refuses, logs capped and runs ORGTHREAD_DEVICE_NOTIFY.",
     ),
     setting(
@@ -506,6 +589,7 @@ pub const ALL: [Setting; 50] = [
         "40",
         Both,
         Device,
+        Shown,
         "The most capped reads of one device in 24 hours.",
     ),
     setting(
@@ -514,6 +598,7 @@ pub const ALL: [Setting; 50] = [
         "none, so download is refused",
         Both,
         Device,
+        Shown,
         "Comma-separated folders from which a device may download any file as exact bytes, at any depth, in the form of ORGTHREAD_DEVICE_READ, such as /notes/. A file in a .trash folder is refused. A download does not count for the read cap, but for ORGTHREAD_DEVICE_CAP_MB_DAY.",
     ),
     setting(
@@ -522,6 +607,7 @@ pub const ALL: [Setting; 50] = [
         "none, so upload is refused",
         Both,
         Device,
+        Shown,
         "Comma-separated folders to which a device may upload any file as exact bytes, at any depth, in the form of ORGTHREAD_DEVICE_READ. The device sends the fingerprint it last saw, or none for a new file, and a file that changed since is never replaced. A file that is not text also needs ORGTHREAD_BINARY_ALLOW.",
     ),
     setting(
@@ -530,6 +616,7 @@ pub const ALL: [Setting; 50] = [
         "none, so trash is refused",
         Both,
         Device,
+        Shown,
         "Comma-separated folders in which a device may move a file to the trash: into .trash/YYYY-MM-DD/ of the folder of the rule, with the rest of its path, never over a file. In the form of ORGTHREAD_DEVICE_READ.",
     ),
     setting(
@@ -538,6 +625,7 @@ pub const ALL: [Setting; 50] = [
         "20",
         Both,
         Device,
+        Shown,
         "The largest file of a device download or upload, in MB.",
     ),
     setting(
@@ -546,6 +634,7 @@ pub const ALL: [Setting; 50] = [
         "200",
         Both,
         Device,
+        Shown,
         "The most MB of downloads and uploads together of one device in 24 hours. Above it the door refuses, logs capped and runs ORGTHREAD_DEVICE_NOTIFY.",
     ),
     setting(
@@ -554,6 +643,7 @@ pub const ALL: [Setting; 50] = [
         "none: the log only",
         Both,
         Device,
+        Masked,
         "A program that sends you a push, when a device reaches its read cap or its cap in MB, or pairs. It gets one line of text as its only argument: the device and what happened, never a path or a text of a file.",
     ),
     setting(
@@ -562,6 +652,7 @@ pub const ALL: [Setting; 50] = [
         "state/devices.json beside the program",
         Both,
         Device,
+        Masked,
         "The tokens and the pairing codes of a device door: hashes only, never a raw token.",
     ),
     setting(
@@ -570,6 +661,7 @@ pub const ALL: [Setting; 50] = [
         "none: no catalog and no vectors",
         Both,
         Meaning,
+        Shown,
         "The folder that the catalog covers, from the root, such as /notes: one line of facts per .md and .org file. serve --http keeps it up to date as files change, and with ORGTHREAD_EMBED_URL also the vectors, and lists the tool catalog. Only paths open to this door get a line.",
     ),
     setting(
@@ -578,6 +670,7 @@ pub const ALL: [Setting; 50] = [
         "none: the catalog stays in ORGTHREAD_MEANING_DB",
         Both,
         Meaning,
+        Shown,
         "The plain copy of the catalog, a JSON Lines file from the root, such as /notes/index/catalog.jsonl. It is written with the rules of write, after each change. Its folder must exist.",
     ),
     setting(
@@ -586,6 +679,7 @@ pub const ALL: [Setting; 50] = [
         "none: only names that start with a dot, and files that are not .md or .org",
         Both,
         Meaning,
+        Shown,
         "Comma-separated folders or files of ORGTHREAD_CATALOG_FOLDER, named from that folder, such as journal, that get no line and no vectors, and never leave this machine.",
     ),
     setting(
@@ -594,6 +688,7 @@ pub const ALL: [Setting; 50] = [
         "none: no summaries",
         Both,
         Meaning,
+        Shown,
         "The end of the name of an index file, such as -index.md. A list line of such a file that links a file below it, such as - [[a]]: the summary, gives that file its summary.",
     ),
     setting(
@@ -602,6 +697,7 @@ pub const ALL: [Setting; 50] = [
         "none: search by meaning is off",
         Both,
         Meaning,
+        Masked,
         "The address of an embedder that speaks the common form POST <address>/embeddings, such as https://api.mistral.ai/v1, or a local one. With none, no text leaves this machine for vectors, and serve --http does not list the tool meaning. The local door never lists it.",
     ),
     setting(
@@ -610,6 +706,7 @@ pub const ALL: [Setting; 50] = [
         "mistral-embed",
         Both,
         Meaning,
+        Shown,
         "The model of the embedder. After a change, a second set of vectors is built beside the first, and the first answers until the second is complete.",
     ),
     setting(
@@ -618,42 +715,49 @@ pub const ALL: [Setting; 50] = [
         "state/meaning.sqlite beside the program",
         Both,
         Meaning,
+        Masked,
         "The SQLite file of the catalog and the vectors, mode 600. Delete it, and serve --http builds it again from the files.",
     ),
     secret(
         DROPBOX_TOKEN,
         Kind::Text,
         DropboxDoor,
+        Hidden,
         "A Dropbox token. With none, ORGTHREAD_DROPBOX_REFRESH, ORGTHREAD_DROPBOX_APP_KEY and ORGTHREAD_DROPBOX_APP_SECRET get a fresh one for each command.",
     ),
     secret(
         DROPBOX_REFRESH,
         Kind::Text,
         DropboxDoor,
+        Hidden,
         "The refresh token of the Dropbox app.",
     ),
     secret(
         DROPBOX_APP_KEY,
         Kind::Text,
         DropboxDoor,
+        Hidden,
         "The app key of the Dropbox app. With ORGTHREAD_DROPBOX_REFRESH and ORGTHREAD_DROPBOX_APP_SECRET, it gets a fresh token for each command.",
     ),
     secret(
         DROPBOX_APP_SECRET,
         Kind::Text,
         DropboxDoor,
+        Hidden,
         "The app secret of the Dropbox app.",
     ),
     secret(
         EMBED_KEY,
         Kind::Text,
         Both,
+        Hidden,
         "The key of the embedder of ORGTHREAD_EMBED_URL, sent only to it. A local embedder may need none.",
     ),
     secret(
         LOGIN_HASH,
         Kind::Hash,
         Both,
+        Hidden,
         "The hash of the password of serve --http, from orgthread password-hash.",
     ),
 ];
@@ -672,6 +776,25 @@ pub type Get<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
 fn env_get(name: &str) -> Option<OsString> {
     std::env::var_os(name)
+}
+
+/// The home folder of the user that runs the program, so that a path in
+/// `config --check` and in the tool `config` can show it as `~`. The root
+/// folder `/` alone masks nothing.
+pub fn home_to_mask() -> Option<PathBuf> {
+    home().ok().filter(|h| h.components().count() > 1)
+}
+
+/// The names that the loader took from `.env` at the start, with the values
+/// that this process uses now. With `from_environment`, they are the values
+/// in effect.
+pub fn taken_from_file() -> Vec<(String, OsString)> {
+    FROM_FILE
+        .get()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| Some((name.clone(), std::env::var_os(name)?)))
+        .collect()
 }
 
 /// The value as text, or `None` when it is not there or not UTF-8, as the old
@@ -1045,13 +1168,14 @@ pub fn dropbox_refresh() -> [String; 3] {
 }
 
 fn secret_values_from(get: Get) -> Vec<String> {
-    std::iter::once(DROPBOX_TOKEN)
-        .chain(REFRESH)
-        .filter_map(|name| text_from(get, name))
+    ALL.iter()
+        .filter(|s| s.secret)
+        .filter_map(|s| text_from(get, s.name))
         .collect()
 }
 
-/// The values of the Dropbox secrets that are there, to take out of a message.
+/// The values of the secrets that are there, to take out of a message. The
+/// names come from the one list: every setting marked as a secret.
 pub fn secret_values() -> Vec<String> {
     secret_values_from(&env_get)
 }
@@ -1059,7 +1183,8 @@ pub fn secret_values() -> Vec<String> {
 // The check of each value.
 
 /// `Ok` when `value` is right for `setting`, else the reason, which names the
-/// setting. A secret, the hash and the public address never show their value.
+/// setting. A secret, the hash and the public address never show their value,
+/// and no setting that a chat sees masked or hidden does either.
 pub fn check(setting: &Setting, value: &OsStr) -> Result<(), String> {
     let name = setting.name;
     // A path may hold any bytes, as before. Every other value is text.
@@ -1073,7 +1198,9 @@ pub fn check(setting: &Setting, value: &OsStr) -> Result<(), String> {
             "{name} must be on one line, with no tab and no control sign"
         ));
     }
-    let shown = if setting.secret { "" } else { text.as_str() };
+    // Only a value that a chat may see in full goes into the reason.
+    let open = !setting.secret && setting.chat == Chat::Shown;
+    let shown = if open { text.as_str() } else { "" };
     let empty = text.trim().is_empty();
     let fits = match setting.kind {
         Kind::Path => !empty,
@@ -1100,6 +1227,7 @@ pub fn check(setting: &Setting, value: &OsStr) -> Result<(), String> {
         Kind::Path => {
             format!("{name} needs a path, and it is empty. Remove the line for the default")
         }
+        Kind::Megabytes if !open => format!("{name} needs a whole number of MB"),
         Kind::Megabytes => format!("{name} needs a whole number of MB, not {shown}"),
         Kind::Hash => format!("{name} needs the 64 signs that orgthread password-hash gives"),
         Kind::PublicAddress => format!("{name} needs an address that starts with https://"),
@@ -1115,8 +1243,10 @@ pub fn check(setting: &Setting, value: &OsStr) -> Result<(), String> {
             Err(why) => format!("{name}: {why}"),
             Ok(()) => format!("{name} needs {}", setting.kind.rule()),
         },
+        Kind::Count if !open => format!("{name} needs a whole number from 1"),
         Kind::Count => format!("{name} needs a whole number from 1, not {shown}"),
         _ if empty => format!("{name} needs {}, and it is empty", setting.kind.rule()),
+        _ if !open => format!("{name} needs {}", setting.kind.rule()),
         _ => format!("{name} needs {}, not {shown}", setting.kind.rule()),
     })
 }
@@ -1306,7 +1436,17 @@ A wrong value stops every command with code 2, wrong use, and the message names 
 - The screen shows the restart command, and does not run it. On a server: `systemctl --user restart orgthread.service`. On a Mac, each command reads `.env` again, and the local MCP server of the desktop app needs a restart of the app.
 - The way back is the copy `.env.before-config-<date>-<time>`, by hand. The copies stay until you remove them.
 
-`orgthread config --check` lists the settings of this door in the order of the screen, with the value and where it comes from, secrets as `set` or `not set`, and `ORGTHREAD_PUBLIC_URL` with its path masked, as on the screen. It adds the line on hidden settings that are set, and a warning for each wrong one. It changes nothing and works without a terminal. It ends with code 2 when a value of this door is wrong, else 0.
+`orgthread config --check` lists the settings of this door in the order of the screen, with the value and where it comes from. It adds the line on hidden settings that are set, and a warning for each wrong one. It changes nothing and works without a terminal. It ends with code 2 when a value of this door is wrong, else 0.
+
+## What a chat sees
+
+The MCP tool `config` gives a chat the same text as `config --check`, on the local door and on the remote door. Each setting has a chat view mark in the list below, and `config --check` follows it too:
+
+- `shown`: the value shows as it is.
+- `masked`: the value shows without its private parts. A path shows the home folder as `~`, for example `~/notes`. An address never shows a user, a password, a query or the part after `#`, for example `https://<user and password>@embed.example.com/v1?<query>`. `ORGTHREAD_PUBLIC_URL` also hides its path, for example `https://notes.example.com/<secret path: 40 signs>`. A wrong value never repeats the value: the message names the setting and the rule.
+- `hidden`: only `secret: set` or `secret: not set` shows. Every secret is hidden.
+
+The head line shows the path of `.env` with the home folder as `~` too. The tool shows the values that the door uses now. When `.env` differs from them, one line names those settings, for example `Differs from .env: ORGTHREAD_DENY. Restart the door to use the file.`
 
 ## The list
 
@@ -1315,17 +1455,18 @@ The list holds all settings, of both doors. The doors: `local folder` is the doo
     );
     for group in Group::ALL {
         out.push_str(&format!(
-            "\n### {}\n\n| Setting | What it does | A right value | Default | Doors |\n|---|---|---|---|---|\n",
+            "\n### {}\n\n| Setting | What it does | A right value | Default | Doors | Chat view |\n|---|---|---|---|---|---|\n",
             group.title()
         ));
         for s in ALL.iter().filter(|s| s.group == group) {
             out.push_str(&format!(
-                "| `{}` | {} | {} | {} | {} |\n",
+                "| `{}` | {} | {} | {} | {} | {} |\n",
                 s.name,
                 s.help.replace('|', "\\|"),
                 s.kind.rule(),
                 s.default,
-                s.doors.words()
+                s.doors.words(),
+                s.chat.word()
             ));
         }
     }
@@ -1387,6 +1528,118 @@ mod tests {
         // Its wrong value never shows.
         let reason = check(key, OsStr::new("invented\tkey")).unwrap_err();
         assert!(!reason.contains("invented"), "{reason}");
+    }
+
+    #[test]
+    fn each_setting_names_how_a_chat_sees_it() {
+        // The full list, so that any change of a mark shows in the review.
+        let marks: Vec<(&str, &str)> = ALL.iter().map(|s| (s.name, s.chat.word())).collect();
+        assert_eq!(
+            marks,
+            [
+                (OWNER, "shown"),
+                (STORAGE, "shown"),
+                (ROOT, "masked"),
+                (LOCK_DIR, "masked"),
+                (LOG, "masked"),
+                (READS, "masked"),
+                (VERSIONS, "masked"),
+                (ALLOW, "shown"),
+                (DENY, "shown"),
+                (READ_ONLY, "shown"),
+                (BINARY_ALLOW, "shown"),
+                (DELETE_ALLOW, "shown"),
+                (MOVE_ALLOW, "shown"),
+                (FIXED_FOLDERS, "shown"),
+                (DOWNLOAD_MB, "shown"),
+                (UPLOAD_MB, "shown"),
+                (SEARCH_MB, "shown"),
+                (DROPBOX_API, "masked"),
+                (DROPBOX_CONTENT, "masked"),
+                (DROPBOX_NOTIFY, "masked"),
+                (PUBLIC_URL, "masked"),
+                (LOGINS, "masked"),
+                (LISTEN_ANYWHERE, "shown"),
+                (DEVICE_APP, "shown"),
+                (DEVICE_READ, "shown"),
+                (DEVICE_PATCH, "shown"),
+                (DEVICE_LIST, "shown"),
+                (DEVICE_CAPPED, "shown"),
+                (DEVICE_CAP_HOUR, "shown"),
+                (DEVICE_CAP_DAY, "shown"),
+                (DEVICE_DOWNLOAD, "shown"),
+                (DEVICE_UPLOAD, "shown"),
+                (DEVICE_TRASH, "shown"),
+                (DEVICE_FILE_MB, "shown"),
+                (DEVICE_CAP_MB_DAY, "shown"),
+                (DEVICE_NOTIFY, "masked"),
+                (DEVICES, "masked"),
+                (CATALOG_FOLDER, "shown"),
+                (CATALOG_FILE, "shown"),
+                (CATALOG_SKIP, "shown"),
+                (CATALOG_SUMMARY, "shown"),
+                (EMBED_URL, "masked"),
+                (EMBED_MODEL, "shown"),
+                (MEANING_DB, "masked"),
+                (DROPBOX_TOKEN, "hidden"),
+                (DROPBOX_REFRESH, "hidden"),
+                (DROPBOX_APP_KEY, "hidden"),
+                (DROPBOX_APP_SECRET, "hidden"),
+                (EMBED_KEY, "hidden"),
+                (LOGIN_HASH, "hidden"),
+            ]
+        );
+        for s in &ALL {
+            // A secret is always hidden, and only a secret is.
+            assert_eq!(s.secret, s.chat == Chat::Hidden, "{}", s.name);
+            // Every path on the disk and every address is masked, so the home
+            // folder and the user part of an address never show.
+            let private = matches!(
+                s.kind,
+                Kind::Path | Kind::Address | Kind::AddressOrOff | Kind::PublicAddress
+            );
+            assert_eq!(private, s.chat == Chat::Masked, "{}", s.name);
+        }
+    }
+
+    #[test]
+    fn a_wrong_value_of_a_masked_setting_never_shows_the_value() {
+        for (name, value) in [
+            (EMBED_URL, "ftp://ana:pw@embed.example.com/v1?key=k1"),
+            (DROPBOX_API, "api.example.com/?key=k2"),
+            (PUBLIC_URL, "http://ana:pw@notes.example.com/secret"),
+        ] {
+            let reason = check(find(name).unwrap(), OsStr::new(value)).unwrap_err();
+            assert!(reason.starts_with(name), "{reason}");
+            for part in ["ana", "pw", "key", "k1", "k2", "secret", "example"] {
+                assert!(!reason.contains(part), "{name}: {reason}");
+            }
+        }
+        // A setting that a chat sees in full still says what was wrong.
+        let reason = check(find(UPLOAD_MB).unwrap(), OsStr::new("abc")).unwrap_err();
+        assert!(reason.ends_with("not abc"), "{reason}");
+    }
+
+    #[test]
+    fn the_secret_values_come_from_the_one_list() {
+        let pairs: Vec<(&str, String)> = ALL
+            .iter()
+            .map(|s| (s.name, format!("value-of-{}", s.name)))
+            .collect();
+        let pairs: Vec<(&str, &str)> = pairs.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let found = secret_values_from(&lookup(&pairs));
+        let want: Vec<String> = [
+            DROPBOX_TOKEN,
+            DROPBOX_REFRESH,
+            DROPBOX_APP_KEY,
+            DROPBOX_APP_SECRET,
+            EMBED_KEY,
+            LOGIN_HASH,
+        ]
+        .iter()
+        .map(|n| format!("value-of-{n}"))
+        .collect();
+        assert_eq!(found, want);
     }
 
     #[test]

@@ -303,3 +303,266 @@ fn the_help_lists_the_settings_from_the_list() {
     assert!(text.contains("Folders and logs:"), "{text}");
     assert!(text.contains("Exit codes:"), "{text}");
 }
+
+/// The local door of this copy of the program, with HOME at the folder that
+/// holds the program and the notes, so a path in it shows as `~`.
+struct Door {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    output: std::io::BufReader<std::process::ChildStdout>,
+    next: u64,
+}
+
+impl Door {
+    fn open(p: &Place) -> Door {
+        let mut child = p
+            .command(&["serve"])
+            .env("HOME", p.program.parent().unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Door {
+            input: child.stdin.take().unwrap(),
+            output: std::io::BufReader::new(child.stdout.take().unwrap()),
+            child,
+            next: 0,
+        }
+    }
+
+    fn call(&mut self, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        use std::io::BufRead;
+        self.next += 1;
+        let message = serde_json::json!({"jsonrpc": "2.0", "id": self.next, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}});
+        writeln!(self.input, "{message}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn text(answer: &serde_json::Value) -> String {
+    answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .to_string()
+}
+
+const HASH: &str = "4f1c0a9b8e7d6c5b4a39281706f5e4d3c2b1a0f9e8d7c6b5a4938271605f4e3d";
+
+#[test]
+fn the_tool_config_shows_the_values_in_effect_masked_and_names_a_changed_file() {
+    let p = Place::new(&format!(
+        "{GOOD}ORGTHREAD_DENY=org/private\n\
+         ORGTHREAD_EMBED_URL=https://ana:pw1@embed.example.com/v1?key=k1\n\
+         ORGTHREAD_EMBED_KEY=invented-key-77\n\
+         ORGTHREAD_LOGIN_HASH={HASH}\n\
+         ORGTHREAD_PUBLIC_URL=https://notes.example.com/invented-door-path\n\
+         ORGTHREAD_DROPBOX_API=ftp://ana:pw1@api.example.com/?key=k2\n\
+         ORGTHREAD_DROPBOX_TOKEN=invented-token-88\n"
+    ));
+    let base = p.program.parent().unwrap().to_str().unwrap().to_string();
+    let mut door = Door::open(&p);
+    let answer = door.call("config", serde_json::json!({}));
+    let said = text(&answer);
+    // A wrong value of the other door is no failed call.
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    assert!(
+        said.contains("warning: ORGTHREAD_DROPBOX_API needs"),
+        "{said}"
+    );
+    assert!(said.contains("settings of ~/program/.env"), "{said}");
+    assert!(said.contains("~/notes  (.env)"), "{said}");
+    assert!(said.contains("Ana  (.env)"), "{said}");
+    assert!(said.contains("org/private  (.env)"), "{said}");
+    assert!(said.contains("250  (default)"), "{said}");
+    assert!(
+        said.contains("https://<user and password>@embed.example.com/v1?<query>  (.env)"),
+        "{said}"
+    );
+    assert!(said.contains("<secret path: 18 signs>"), "{said}");
+    assert!(!said.contains("Differs"), "{said}");
+    let all = answer.to_string();
+    for secret in [
+        base.as_str(),
+        "ana:",
+        "pw1",
+        "k1",
+        "k2",
+        "invented-key",
+        "invented-token",
+        "invented-door-path",
+        HASH,
+    ] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
+    let data = &answer["result"]["structuredContent"];
+    assert_eq!(data["tool"], "config");
+    assert!(data["rows"].as_array().unwrap().len() > 40, "{data}");
+
+    // The owner opens the closed folder in .env. The door still uses the
+    // old value, and says so.
+    p.write_env(&p.env_text().replace("ORGTHREAD_DENY=org/private\n", ""));
+    let said = text(&door.call("config", serde_json::json!({})));
+    assert!(said.contains("org/private  (.env)"), "{said}");
+    assert!(
+        said.contains("Differs from .env: ORGTHREAD_DENY. Restart the door to use the file.\n"),
+        "{said}"
+    );
+    // The terminal reads the file anew, and shows the same masks.
+    let o = p
+        .command(&["config", "--check"])
+        .env("HOME", p.program.parent().unwrap())
+        .output()
+        .unwrap();
+    let check = out(&o);
+    assert!(check.contains("settings of ~/program/.env"), "{check}");
+    let deny = check
+        .lines()
+        .find(|l| l.contains("ORGTHREAD_DENY"))
+        .unwrap();
+    assert!(deny.ends_with("(default)"), "{check}");
+    assert!(!check.contains("pw1") && !check.contains(&base), "{check}");
+}
+
+/// A line of the write log, at a time in minutes before now.
+fn log_line(minutes: u64, outcome: &str, path: &str, who: &str, eighth: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = now - minutes * 60;
+    let (days, rest) = (at / 86_400, at % 86_400);
+    // The days since 1970 to a date, as Howard Hinnant's civil_from_days.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let time = format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    );
+    let tail = if eighth.is_empty() {
+        String::new()
+    } else {
+        format!("\t{eighth}")
+    };
+    format!("{time}\t{outcome}\t{path}\t{who}\t-\tabc\t42{tail}\n")
+}
+
+#[test]
+fn the_tool_watch_shows_the_rows_of_open_paths_and_never_a_file_text() {
+    let p = Place::new(&format!("{GOOD}ORGTHREAD_DENY=org/private\n"));
+    fs::write(p.root.join("org/a.md"), "invented file text 42\n").unwrap();
+    let long_who = "w".repeat(120);
+    let mut log = String::new();
+    // An old row of a path that the rule closes now.
+    log.push_str(&log_line(300, "written", "org/private/old.md", "chat", ""));
+    for i in 0..35 {
+        log.push_str(&log_line(
+            100 - i,
+            "written",
+            &format!("org/n{i}.md"),
+            "chat",
+            "",
+        ));
+    }
+    log.push_str(&log_line(
+        9,
+        "copied",
+        "org/copy.md",
+        "chat",
+        "/org/private/source.md",
+    ));
+    log.push_str(&log_line(
+        8,
+        "move-done",
+        "org/moved.md",
+        "chat",
+        "/org/private/old-name.md",
+    ));
+    log.push_str(&log_line(7, "changed", "org/private/c.md", "chat", ""));
+    log.push_str(&log_line(2, "written", "org/a.md", &long_who, ""));
+    fs::create_dir_all(p.program.join("state")).unwrap();
+    fs::write(p.program.join("state/writes.log"), log).unwrap();
+    let locks = p.program.join(".locks");
+    fs::create_dir_all(&locks).unwrap();
+    fs::write(locks.join("org--a.md.lock"), "orgthread chat now pid 1\n").unwrap();
+    fs::write(
+        locks.join("org--private--x.md.lock"),
+        "orgthread chat now pid 2\n",
+    )
+    .unwrap();
+    fs::write(locks.join("org--private--x.md.9.rescue"), "kept text\n").unwrap();
+
+    let mut door = Door::open(&p);
+    let answer = door.call("watch", serde_json::json!({}));
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let said = text(&answer);
+    let lines: Vec<&str> = said.lines().collect();
+    assert!(lines[0].contains(" · local folder"), "{said}");
+    assert_eq!(lines[1], "door: local · writes of the Mac only");
+    assert!(
+        lines[2].starts_with("now: ") && lines[2].ends_with(" Vienna time"),
+        "{said}"
+    );
+    assert!(said.contains("  org/a.md  held "), "{said}");
+    assert!(said.contains("1 file left in the lock folder"), "{said}");
+    assert!(
+        said.contains("Latest writes and refusals: 30 of 36, newest first"),
+        "{said}"
+    );
+    assert!(said.contains("2 min ago  written"), "{said}");
+    let cut = format!("by {}…\n", "w".repeat(79));
+    assert!(said.contains(&cut), "{said}");
+    let all = answer.to_string();
+    for hidden in [
+        "private",
+        "rescue",
+        "kept text",
+        "invented file text",
+        "pid 1",
+        &long_who,
+        p.program.parent().unwrap().to_str().unwrap(),
+    ] {
+        assert!(!all.contains(hidden), "{hidden} in {all}");
+    }
+    let rows = answer["result"]["structuredContent"]["rows"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 30);
+    assert_eq!(rows[0]["path"], "org/a.md");
+    assert_eq!(rows[0]["color"], "blue");
+
+    let all_rows = door.call("watch", serde_json::json!({"max": 200}));
+    assert!(
+        text(&all_rows).contains(": 36 of 36,"),
+        "{}",
+        text(&all_rows)
+    );
+    let refused = door.call("watch", serde_json::json!({"max": 201}));
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    // The tool only reads: the log and the locks are as before.
+    assert!(locks.join("org--private--x.md.lock").exists());
+    assert!(
+        fs::read_to_string(p.program.join("state/writes.log"))
+            .unwrap()
+            .lines()
+            .count()
+            == 40
+    );
+}

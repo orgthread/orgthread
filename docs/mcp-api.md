@@ -46,11 +46,20 @@ The device door offers only `list`, `read` and `patch`, with no `who`, and `list
 | | `who` | The name of this chat, the same one each time |
 | `upload` | `files` | A list of 1 to 25 full paths, where the files will go. Remote server only |
 | | `who` | The name of this chat, the same one each time |
+| `config` | | No fields |
+| `watch` | `max` | Optional: the most rows to show, from 1 to 200. The default is 30. A number in text works too |
 | `version` | | No fields |
 
 The fields of `read` and `write` are all required, `file` and `who` of `patch` and `delete`, `pairs` and `who` of `copy` and `move`, with `from` and `to` in each pair, `text`, `folder` and `who` of `search`, `question` and `who` of `meaning`, and `who` of `catalog`. With the local folder, `file` and each folder must lie inside `ORGTHREAD_ROOT`. With Dropbox, they start at the root of the Dropbox: `/org/a.md`, or `org/a.md` as the log and `orgthread watch` show it. Both name the same file. A list may name the root itself: `/`.
 
 `read` gives the exact text of the file, and notes what this name read.
+
+`config` and `watch` only read, on the local server and on the remote server, and never on the device door. They take no `who`, as they read no file of the notes:
+
+- `config` gives the text of `orgthread config --check`: the settings of this door in groups, each value and where it comes from, and what is wrong. Each setting has a chat view mark, so secrets show only as set or not set, a path shows the home folder as `~`, and an address never shows a user, a password, a query or the secret path. The marks are in [settings.md](settings.md). The server answers it itself, so it shows the values that the door uses now. When `.env` differs from them, one line names those settings: the door uses the file only after a restart. A wrong value is no failed call: `isError` is false, and the text says what is wrong.
+- `watch` gives the newest writes and refusals of this machine, as `orgthread watch` shows them, newest first: per row the date and time in Vienna, how long ago, the change word, the size, the path, the source of a copy or the old name of a move, and who did it. The who text shows at most 80 signs. It also gives the locks held now, each with its age, and the count of the files that a write left in the lock folder, never their names. It never gives the text of a file: for that, use `read`. A row stays out when the limits of the door close its path, the source of a copy, or the old name of a move, as for `read`. This holds for an old row from before the rule too. The second line names the door and whose writes it shows. Each machine keeps its own log, so the local server shows only the writes of the Mac, and the remote server only those of the server. `watch` builds no revert and never changes a file.
+
+Each answer of the two tools holds the text first, and the same rows as data in `structuredContent`, for a card in the chat. A chat with no card shows the text as it is. The text and the rows together are at most 64 KB. `watch` leaves out the oldest rows that do not fit, and a line says how many. A text that is too long alone is cut, with the last line `cut: the answer is longer than 64 KB`, and has no rows as data.
 
 `write` replaces the whole file. To change a file, read it first with the same name. A new file needs no read. After a write, the same name may write again with no new read. A write answers like this:
 
@@ -253,7 +262,7 @@ So `isError` does not always mean that nothing changed. With 8 and 10, the text 
 
 A list with several folders goes on after a folder that fails. That folder gets a line with the reason in its own group. The exit code is the code of the first folder that failed, and the text still holds the folders that worked.
 
-A missing field or an unknown tool is no refusal. It gets a JSON-RPC error with the code -32602, and the server goes on.
+A missing field or an unknown tool is no refusal. It gets a JSON-RPC error with the code -32602, and the server goes on. So does a `max` of `watch` above 200.
 
 ## Examples
 
@@ -458,6 +467,90 @@ vectors: none yet
 
 catalog as of 19:30
 ```
+
+### `config`
+
+This comes from a run of the local server with `HOME` set to the folder that holds the program and the notes, and this `.env`, with `<folder>` for that folder:
+
+```
+ORGTHREAD_ROOT=<folder>/notes
+ORGTHREAD_OWNER=Ana
+ORGTHREAD_DENY=notes/private
+ORGTHREAD_EMBED_URL=https://ana:pw@embed.example.com/v1?key=abc
+```
+
+```json
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"config","arguments":{}}}
+```
+
+The text of the answer, with the groups from Sizes to Device door left out here:
+
+```
+orgthread 0.3.9 (abc1234) · settings of ~/program/.env
+
+Basics
+  ORGTHREAD_OWNER                Ana  (.env)
+  ORGTHREAD_STORAGE              local  (default)
+
+Folders and logs
+  ORGTHREAD_ROOT                 ~/notes  (.env)
+  ORGTHREAD_LOCK_DIR             .locks beside the program  (default)
+  ORGTHREAD_LOG                  state/writes.log beside the program  (default)
+  ORGTHREAD_READS                state/reads beside the program  (default)
+  ORGTHREAD_VERSIONS             state/versions beside the program  (default)
+
+Limits
+  ORGTHREAD_ALLOW                all  (default)
+  ORGTHREAD_DENY                 notes/private  (.env)
+  ...
+
+Search by meaning
+  ...
+  ORGTHREAD_EMBED_URL            https://<user and password>@embed.example.com/v1?<query>  (.env)
+  ...
+
+Secrets
+  ORGTHREAD_EMBED_KEY            secret: not set  (default)
+  ORGTHREAD_LOGIN_HASH           secret: not set  (default)
+
+All settings of this door are fine.
+```
+
+The rows as data start like this:
+
+```json
+{"tool":"config","title":"orgthread 0.3.9 (abc1234) · settings of ~/program/.env","storage":"local","rows":[{"group":"Basics","name":"ORGTHREAD_OWNER","value":"Ana","source":".env","wrong":null},...],"unused":[],"hidden":null,"warnings":[],"differs":[],"wrong":0}
+```
+
+### `watch`
+
+From the same run, after one write of `notes/a.md` by `chat a`:
+
+```json
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"watch","arguments":{"max":5}}}
+```
+
+The text of the answer:
+
+```
+orgthread 0.3.9 (abc1234) · local folder
+door: local · writes of the Mac only
+now: 2026-12-05 21:10 Vienna time
+
+Locks held now
+  none
+
+Latest writes and refusals: 1 of 1, newest first
+  2026-12-05 21:10      0 s ago  written             11 B  notes/a.md  by chat a
+```
+
+The rows as data:
+
+```json
+{"tool":"watch","title":"orgthread 0.3.9 (abc1234) · local folder","door":"door: local · writes of the Mac only","now":"2026-12-05 21:10 Vienna time","locks":[],"leftover":0,"total":1,"rows":[{"time":"2026-12-05 21:10","ago":"0 s","outcome":"written","color":"blue","size":"11","path":"notes/a.md","from":null,"who":"chat a"}],"cut":0,"problems":[]}
+```
+
+`color` is `blue` for `written`, `patched`, `reverted`, `copied`, `moved` and `configured`, and `orange` for every other word, the same rule as the screen of `orgthread watch`.
 
 ### `patch`
 

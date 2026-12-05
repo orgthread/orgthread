@@ -2,7 +2,7 @@
 
 Not ready. Do not use them on real files yet.
 
-MCP is a standard way for a chat to call tools. The program has two MCP servers, for a chat that has no shell. Both offer the same nine tools: `read`, `write`, `patch`, `delete`, `copy`, `move`, `list`, `search` and `version`. The remote server also offers `download` and `upload`, for files that are not text, through one-time links.
+MCP is a standard way for a chat to call tools. The program has two MCP servers, for a chat that has no shell. Both offer the same eleven tools: `read`, `write`, `patch`, `delete`, `copy`, `move`, `list`, `search`, `config`, `watch` and `version`. The remote server also offers `download` and `upload`, for files that are not text, through one-time links.
 
 | Server | Start it with | For | Login |
 |---|---|---|---|
@@ -10,7 +10,7 @@ MCP is a standard way for a chat to call tools. The program has two MCP servers,
 | Remote | `orgthread serve --http <address>` | A chat in the cloud, such as claude.ai | One password |
 | Device | `orgthread serve --http <address> --device` | One app on your own devices, such as an e-reader | A token per device |
 
-Each tool call starts the command itself: `orgthread read`, `orgthread write`, `orgthread patch`, `orgthread delete`, `orgthread copy` or `orgthread move` for each pair, `orgthread list`, `orgthread search`, `orgthread download` or `orgthread upload`. So the rules, the log and the refusals are the same as in the shell. Only `version` is answered by the server itself, as it reads no file. A chat never deals with a lock.
+Each tool call starts the command itself: `orgthread read`, `orgthread write`, `orgthread patch`, `orgthread delete`, `orgthread copy` or `orgthread move` for each pair, `orgthread list`, `orgthread search`, `orgthread download` or `orgthread upload`. So the rules, the log and the refusals are the same as in the shell. Only `version`, `config` and `watch` are answered by the server itself, as they read no file of the notes. `config` shows the settings that the door uses now, masked, and `watch` the newest rows of the log of this machine, with no file text. Neither changes anything. A chat never deals with a lock.
 
 The tools, their refusals and examples are in [mcp-api.md](mcp-api.md).
 

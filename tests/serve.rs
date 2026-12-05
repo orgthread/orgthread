@@ -128,7 +128,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn it_greets_and_offers_the_nine_tools() {
+fn it_greets_and_offers_the_eleven_tools() {
     let place = Place::new();
     let mut server = place.serve();
     let hello = server.ask("initialize", json!({"protocolVersion": "2025-03-26"}));
@@ -145,10 +145,13 @@ fn it_greets_and_offers_the_nine_tools() {
     assert_eq!(
         names,
         [
-            "read", "write", "patch", "delete", "copy", "move", "list", "search", "version"
+            "read", "write", "patch", "delete", "copy", "move", "list", "search", "config",
+            "watch", "version"
         ]
     );
     assert_eq!(tools[8]["inputSchema"]["properties"], json!({}));
+    assert_eq!(tools[9]["inputSchema"]["properties"]["max"]["maximum"], 200);
+    assert_eq!(tools[10]["inputSchema"]["properties"], json!({}));
     assert_eq!(
         tools[7]["inputSchema"]["required"],
         json!(["text", "folder", "who"])
@@ -190,7 +193,7 @@ fn the_version_tool_names_the_build_the_door_the_storage_and_the_tools() {
     let (text, refused) = server.tool("version", json!({}));
     assert!(!refused, "{text}");
     let want = format!(
-        "orgthread {}\ndoor: local\nstorage: local folder\ntools: read, write, patch, delete, copy, move, list, search, version\n",
+        "orgthread {}\ndoor: local\nstorage: local folder\ntools: read, write, patch, delete, copy, move, list, search, config, watch, version\n",
         orgthread::VERSION
     );
     assert_eq!(text, want);

@@ -135,7 +135,7 @@ impl Choice {
 }
 
 fn color_of(outcome: &str) -> Color {
-    if watch::is_written(outcome) || matches!(outcome, "copied" | "moved" | "configured") {
+    if watch::is_blue(outcome) {
         BLUE
     } else {
         ORANGE

@@ -5,7 +5,7 @@
 
 use crate::envfile::{self, EnvFile, Place, Unused};
 use crate::screen::{BLUE, ORANGE, draw_panel, labelled, plain, wrap};
-use crate::settings::{self, ALL, Group, Kind, Setting};
+use crate::settings::{self, ALL, Chat, Group, Kind, Setting};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
@@ -73,17 +73,85 @@ fn masked(s: &Setting) -> bool {
 /// `https://notes.example.com/<secret path: 24 signs>`. The path guards the
 /// door, so it is never shown. An address with no path shows as it is.
 pub fn masked_address(value: &str) -> String {
+    let (scheme, host, full) = address_parts(value);
+    let path = full.strip_prefix('/').unwrap_or(full);
+    match path.chars().count() {
+        0 => format!("{scheme}{host}{full}"),
+        1 => format!("{scheme}{host}/<secret path: 1 sign>"),
+        n => format!("{scheme}{host}/<secret path: {n} signs>"),
+    }
+}
+
+/// The scheme with its `://`, the host with a `<user and password>@` in place
+/// of any user part, and the rest of an address.
+fn address_parts(value: &str) -> (&str, String, &str) {
     let (scheme, rest) = match value.find("://") {
         Some(i) => value.split_at(i + 3),
         None => ("", value),
     };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (host, path) = rest.split_at(end);
-    let path = path.strip_prefix('/').unwrap_or(path);
-    match path.chars().count() {
-        0 => value.to_string(),
-        1 => format!("{scheme}{host}/<secret path: 1 sign>"),
-        n => format!("{scheme}{host}/<secret path: {n} signs>"),
+    let host = match host.rfind('@') {
+        Some(at) => format!("<user and password>@{}", &host[at + 1..]),
+        None => host.to_string(),
+    };
+    (scheme, host, path)
+}
+
+/// An address as a chat sees it: the scheme, the host and the path stay. The
+/// user, the password, the query and the part after `#` never show, for
+/// example `https://<user and password>@api.example.com/v1?<query>`.
+pub fn chat_address(value: &str) -> String {
+    let (scheme, host, rest) = address_parts(value);
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    let (path, tail) = rest.split_at(end);
+    let tail = if tail.is_empty() { "" } else { "?<query>" };
+    format!("{scheme}{host}{path}{tail}")
+}
+
+/// A path with the home folder at its start as `~`, so no user name shows.
+/// The home folder counts in its form as given and in its real form, as a
+/// link such as `/tmp` to `/private/tmp` gives two names for one folder.
+pub fn tilde(path: &str, home: Option<&Path>) -> String {
+    let Some(home) = home else {
+        return path.to_string();
+    };
+    let real = std::fs::canonicalize(home).ok();
+    [Some(home), real.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(Path::to_str)
+        .find_map(|home| match path.strip_prefix(home.trim_end_matches('/')) {
+            Some("") => Some("~".to_string()),
+            Some(rest) if rest.starts_with('/') => Some(format!("~{rest}")),
+            _ => None,
+        })
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// The value as `config --check` and the tool `config` show it, by the chat
+/// view mark of the setting: in full, masked, or only set or not set.
+pub fn chat_value(s: &Setting, source: &Source, home: Option<&Path>) -> String {
+    let value = match source {
+        Source::Environment(value) => Some(value.to_string_lossy().into_owned()),
+        Source::File(value) => Some(value.clone()),
+        Source::Default => None,
+    };
+    match (s.chat, value) {
+        (Chat::Hidden, value) => {
+            let set = value.is_some_and(|v| !v.is_empty());
+            let word = if s.secret { "secret" } else { "hidden" };
+            let state = if set { "set" } else { "not set" };
+            format!("{word}: {state}")
+        }
+        (_, Some(v)) if v.is_empty() => "(empty)".to_string(),
+        (Chat::Masked, Some(v)) => match s.kind {
+            Kind::PublicAddress => masked_address(&v),
+            Kind::Address | Kind::AddressOrOff => chat_address(&v),
+            _ => tilde(&v, home),
+        },
+        (Chat::Shown, Some(v)) => v,
+        (_, None) => s.default.to_string(),
     }
 }
 
@@ -161,69 +229,176 @@ pub fn hidden_line(count: usize, dropbox: bool) -> Option<String> {
     }
 }
 
+/// One row of the settings of this door, as `config --check` and the tool
+/// `config` show it. The value is masked by the chat view mark.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckRow {
+    pub group: &'static str,
+    pub name: &'static str,
+    pub value: String,
+    pub source: &'static str,
+    /// The reason when the value is wrong. It never repeats a masked value.
+    pub wrong: Option<String>,
+}
+
+/// All that `config --check` and the tool `config` show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// The path of `.env`, with the home folder as `~`.
+    pub file: String,
+    pub storage: &'static str,
+    pub rows: Vec<CheckRow>,
+    /// The names of `.env` that no setting takes, with the reason.
+    pub unused: Vec<(String, &'static str)>,
+    /// The line on the settings of the other door that are set.
+    pub hidden: Option<String>,
+    /// One warning per wrong value of the other door.
+    pub warnings: Vec<String>,
+    /// The settings whose line in `.env` differs from the value in effect,
+    /// for a door that runs since before the change.
+    pub differs: Vec<&'static str>,
+}
+
+impl Checked {
+    pub fn wrong(&self) -> usize {
+        self.rows.iter().filter(|r| r.wrong.is_some()).count()
+    }
+
+    pub fn text(&self) -> String {
+        const NAME: usize = 30;
+        let mut out = format!("orgthread {} · settings of {}\n", crate::VERSION, self.file);
+        let mut group = "";
+        for row in &self.rows {
+            if row.group != group {
+                group = row.group;
+                out.push_str(&format!("\n{group}\n"));
+            }
+            out.push_str(&format!(
+                "  {:<NAME$} {}  ({})\n",
+                row.name, row.value, row.source
+            ));
+            if let Some(reason) = &row.wrong {
+                out.push_str(&format!("    wrong: {reason}\n"));
+            }
+        }
+        if !self.unused.is_empty() {
+            out.push_str("\nNot used\n");
+            for (name, words) in &self.unused {
+                out.push_str(&format!("  {name:<NAME$} {words}\n"));
+            }
+        }
+        if let Some(line) = &self.hidden {
+            out.push_str(&format!("\n{line}\n"));
+        }
+        for warning in &self.warnings {
+            out.push_str(&format!("{warning}\n"));
+        }
+        out.push('\n');
+        if !self.differs.is_empty() {
+            out.push_str(&format!(
+                "Differs from .env: {}. Restart the door to use the file.\n",
+                self.differs.join(", ")
+            ));
+        }
+        match self.wrong() {
+            0 => out.push_str("All settings of this door are fine.\n"),
+            n => out.push_str(&format!(
+                "{n} wrong. Every command but config stops with code 2 until it is fixed.\n"
+            )),
+        }
+        out
+    }
+}
+
 /// The text of `orgthread config --check`, and true when every value of this
 /// door is right. It shows the settings of the door that `ORGTHREAD_STORAGE`
 /// names, as the screen does. A wrong value of the other door is a warning.
 pub fn check(file: &EnvFile, env: &[(String, OsString)], env_path: &Path) -> (String, bool) {
-    const NAME: usize = 30;
-    let mut out = format!(
-        "orgthread {} · settings of {}\n",
-        crate::VERSION,
-        env_path.display()
+    let checked = checked(
+        file,
+        file,
+        env,
+        env_path,
+        settings::home_to_mask().as_deref(),
     );
-    let dropbox = dropbox_of(file, env);
-    let mut wrong = 0;
+    (checked.text(), checked.wrong() == 0)
+}
+
+/// What the tool `config` shows: the values that this door process uses
+/// now. `taken` holds the names that the door took from `.env` at its start,
+/// with their values; `now` is `.env` as it is on the disk. A setting whose
+/// line differs gets named, as only a restart makes the door use it.
+pub fn in_effect(
+    now: &EnvFile,
+    taken: &[(String, OsString)],
+    env: &[(String, OsString)],
+    env_path: &Path,
+    home: Option<&Path>,
+) -> Checked {
+    let start: String = taken
+        .iter()
+        .map(|(name, value)| format!("{name}={}\n", value.to_string_lossy()))
+        .collect();
+    let start = EnvFile::parse(&start);
+    let mut checked = checked(&start, now, env, env_path, home);
+    checked.differs = ALL
+        .iter()
+        .filter(|s| !env.iter().any(|(name, _)| name == s.name))
+        .filter(|s| start.value(s.name) != now.value(s.name))
+        .map(|s| s.name)
+        .collect();
+    checked
+}
+
+/// The rows and lines of the check. `values` gives the values of `.env` in
+/// effect, and `lines` the lines of `.env` for the names that no setting takes.
+fn checked(
+    values: &EnvFile,
+    lines: &EnvFile,
+    env: &[(String, OsString)],
+    env_path: &Path,
+    home: Option<&Path>,
+) -> Checked {
+    let dropbox = dropbox_of(values, env);
+    let storage = if dropbox { "dropbox" } else { "local" };
+    let mut rows = Vec::new();
     for group in Group::ALL {
-        let rows: Vec<&Setting> = ALL
+        for s in ALL
             .iter()
             .filter(|s| s.group == group && s.doors.fits(dropbox))
-            .collect();
-        if rows.is_empty() {
-            continue;
-        }
-        out.push_str(&format!("\n{}\n", group.title()));
-        for s in rows {
-            let source = source_of(s, file, env);
-            out.push_str(&format!(
-                "  {:<NAME$} {}  ({})\n",
-                s.name,
-                value_text(s, &source),
-                source.word()
-            ));
-            if let Some(reason) = problem_of(s, &source) {
-                wrong += 1;
-                out.push_str(&format!("    wrong: {reason}\n"));
-            }
+        {
+            let source = source_of(s, values, env);
+            rows.push(CheckRow {
+                group: group.title(),
+                name: s.name,
+                value: chat_value(s, &source, home),
+                source: source.word(),
+                wrong: problem_of(s, &source),
+            });
         }
     }
-    let unused = file.unused();
-    if !unused.is_empty() {
-        out.push_str("\nNot used\n");
-        for u in &unused {
-            out.push_str(&format!("  {:<NAME$} {}\n", u.name, unused_words(u)));
-        }
+    let unused = lines
+        .unused()
+        .iter()
+        .map(|u| (u.name.clone(), unused_words(u)))
+        .collect();
+    let hidden = hidden_set(values, env);
+    let warnings = hidden
+        .iter()
+        .filter_map(|s| problem_of(s, &source_of(s, values, env)))
+        .map(|reason| {
+            format!("warning: {reason}. It is not used with {storage}, so it stops nothing")
+        })
+        .collect();
+    Checked {
+        file: tilde(&env_path.to_string_lossy(), home),
+        storage,
+        rows,
+        unused,
+        hidden: hidden_line(hidden.len(), dropbox),
+        warnings,
+        differs: Vec::new(),
     }
-    let hidden = hidden_set(file, env);
-    if let Some(line) = hidden_line(hidden.len(), dropbox) {
-        out.push_str(&format!("\n{line}\n"));
-    }
-    for s in hidden {
-        if let Some(reason) = problem_of(s, &source_of(s, file, env)) {
-            let storage = if dropbox { "dropbox" } else { "local" };
-            out.push_str(&format!(
-                "warning: {reason}. It is not used with {storage}, so it stops nothing\n"
-            ));
-        }
-    }
-    out.push('\n');
-    if wrong == 0 {
-        out.push_str("All settings of this door are fine.\n");
-    } else {
-        out.push_str(&format!(
-            "{wrong} wrong. Every command but config stops with code 2 until it is fixed.\n"
-        ));
-    }
-    (out, wrong == 0)
 }
 
 fn unused_words(u: &Unused) -> &'static str {
@@ -1831,5 +2006,148 @@ mod tests {
         let (text, fine) = check(&file, &[], Path::new("/invented/.env"));
         assert!(fine, "{text}");
         assert!(text.contains("warning: ORGTHREAD_DROPBOX_API"), "{text}");
+    }
+
+    #[test]
+    fn no_address_shows_its_user_its_password_or_its_query() {
+        let cases = [
+            (
+                "https://ana:pw1@embed.example.com:8080/v1/embed?key=k1#top",
+                "https://<user and password>@embed.example.com:8080/v1/embed?<query>",
+            ),
+            (
+                "http://embed.example.com/v1?key=k1",
+                "http://embed.example.com/v1?<query>",
+            ),
+            ("https://api.example.com", "https://api.example.com"),
+            (
+                "https://ana@api.example.com/",
+                "https://<user and password>@api.example.com/",
+            ),
+            ("", ""),
+        ];
+        for (value, shown) in cases {
+            assert_eq!(chat_address(value), shown, "{value}");
+        }
+        // The public address also loses its user part, with its path.
+        assert_eq!(
+            masked_address("https://ana:pw1@notes.example.com/abc"),
+            "https://<user and password>@notes.example.com/<secret path: 3 signs>"
+        );
+        // In the check, each address is masked, also in a warning of the
+        // other door and in a wrong value.
+        let file = EnvFile::parse(
+            "ORGTHREAD_EMBED_URL=https://ana:pw1@embed.example.com/v1?key=k1\n\
+             ORGTHREAD_PUBLIC_URL=https://ana:pw1@notes.example.com/door-path\n\
+             ORGTHREAD_DROPBOX_API=ftp://ana:pw1@api.example.com/?key=k2\n\
+             ORGTHREAD_DROPBOX_CONTENT=https://ana:pw1@content.example.com/?key=k3\n",
+        );
+        for storage in ["local", "dropbox"] {
+            let env = vec![(settings::STORAGE.to_string(), OsString::from(storage))];
+            let (text, _) = check(&file, &env, Path::new("/invented/.env"));
+            for part in ["ana", "pw1", "key=", "k1", "k2", "k3", "door-path"] {
+                assert!(!text.contains(part), "{storage}, {part}: {text}");
+            }
+            assert!(
+                text.contains("https://<user and password>@embed.example.com/v1?<query>"),
+                "{text}"
+            );
+        }
+        let env = vec![(settings::STORAGE.to_string(), OsString::from("local"))];
+        let (text, _) = check(&file, &env, Path::new("/invented/.env"));
+        assert!(
+            text.contains("warning: ORGTHREAD_DROPBOX_API needs"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_home_folder_shows_as_a_tilde_in_the_head_and_in_the_paths() {
+        let home = Path::new("/home/ana");
+        assert_eq!(
+            tilde("/home/ana/orgthread/.env", Some(home)),
+            "~/orgthread/.env"
+        );
+        assert_eq!(tilde("/home/ana", Some(home)), "~");
+        assert_eq!(tilde("/home/anabel/x", Some(home)), "/home/anabel/x");
+        assert_eq!(tilde("/srv/x", Some(home)), "/srv/x");
+        assert_eq!(tilde("/home/ana/x", None), "/home/ana/x");
+        // A home folder behind a link shows as ~ in both its forms.
+        let base = std::env::temp_dir().join(format!("orgthread-home-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("real")).unwrap();
+        let link = base.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(base.join("real"), &link).unwrap();
+        let real = std::fs::canonicalize(base.join("real")).unwrap();
+        let inside = format!("{}/.env", real.display());
+        assert_eq!(tilde(&inside, Some(&link)), "~/.env");
+        assert_eq!(tilde(&format!("{}/a", link.display()), Some(&link)), "~/a");
+        std::fs::remove_dir_all(&base).unwrap();
+        let file = EnvFile::parse(
+            "ORGTHREAD_ROOT=/home/ana/notes\nORGTHREAD_LOG=/home/ana/state/writes.log\n\
+             ORGTHREAD_MEANING_DB=/home/ana/state/m.sqlite\n",
+        );
+        let checked = checked(
+            &file,
+            &file,
+            &[],
+            Path::new("/home/ana/orgthread/.env"),
+            Some(home),
+        );
+        let text = checked.text();
+        assert!(!text.contains("/home/ana"), "{text}");
+        assert!(text.contains("settings of ~/orgthread/.env"), "{text}");
+        assert!(text.contains("~/notes  (.env)"), "{text}");
+        assert!(text.contains("~/state/writes.log  (.env)"), "{text}");
+        assert!(text.contains("~/state/m.sqlite  (.env)"), "{text}");
+    }
+
+    #[test]
+    fn the_tool_shows_the_values_in_effect_and_names_what_differs_in_the_file() {
+        // The door took these at its start.
+        let taken = vec![
+            (settings::OWNER.to_string(), OsString::from("Ana")),
+            (settings::DENY.to_string(), OsString::from("org/private")),
+            (
+                settings::EMBED_KEY.to_string(),
+                OsString::from("invented-key"),
+            ),
+        ];
+        let env = vec![(settings::UPLOAD_MB.to_string(), OsString::from("30"))];
+        let path = Path::new("/invented/.env");
+        // The file is the same: no line on a restart.
+        let same = EnvFile::parse(
+            "ORGTHREAD_OWNER=Ana\nORGTHREAD_DENY=org/private\nORGTHREAD_EMBED_KEY=invented-key\n",
+        );
+        let checked = in_effect(&same, &taken, &env, path, None);
+        let text = checked.text();
+        assert!(checked.differs.is_empty(), "{text}");
+        assert!(!text.contains("Differs"), "{text}");
+        assert!(text.contains("Ana  (.env)"), "{text}");
+        assert!(text.contains("org/private  (.env)"), "{text}");
+        assert!(text.contains("30  (environment)"), "{text}");
+        assert!(text.contains("250  (default)"), "{text}");
+        assert!(text.contains("secret: set  (.env)"), "{text}");
+        assert!(!text.contains("invented-key"), "{text}");
+        // The owner changed the file: the door still uses the old values.
+        let now = EnvFile::parse(
+            "ORGTHREAD_OWNER=Ana\nORGTHREAD_EMBED_KEY=other-key\nORGTHREAD_UPLOAD_MB=99\n",
+        );
+        let checked = in_effect(&now, &taken, &env, path, None);
+        let text = checked.text();
+        assert!(text.contains("org/private  (.env)"), "{text}");
+        assert!(text.contains("30  (environment)"), "{text}");
+        assert!(
+            text.contains(
+                "Differs from .env: ORGTHREAD_DENY, ORGTHREAD_EMBED_KEY. Restart the door to use the file.\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("other-key") && !text.contains("invented-key"),
+            "{text}"
+        );
+        // The environment wins over the file, so a line of its name differs in nothing.
+        assert!(!checked.differs.contains(&settings::UPLOAD_MB), "{text}");
     }
 }

@@ -760,7 +760,7 @@ fn the_remote_door_offers_meaning_only_with_an_embedder_and_a_catalog() {
     assert!(list.body.contains("\"meaning\""), "{}", list.body);
     let version = d.call(&t, "version", json!({}));
     assert!(
-        text_of(&version).contains("download, upload, meaning, catalog, version"),
+        text_of(&version).contains("download, upload, meaning, catalog, config, watch, version"),
         "{version}"
     );
     // The loop of the door builds the vectors right after its start.
@@ -860,7 +860,7 @@ fn the_version_tool_of_the_remote_door_gives_no_secret() {
     let text = text_of(&r);
     let want = format!(
         "orgthread {}\ndoor: remote\nstorage: local folder\n\
-         tools: read, write, patch, delete, copy, move, list, search, download, upload, version\n",
+         tools: read, write, patch, delete, copy, move, list, search, download, upload, config, watch, version\n",
         orgthread::VERSION
     );
     assert_eq!(text, want);
@@ -1379,4 +1379,42 @@ fn a_door_whose_log_cannot_be_written_still_answers() {
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
     assert!(!names.iter().any(|n| n.starts_with("door-")), "{names:?}");
+}
+
+#[test]
+fn the_remote_door_gives_config_and_watch_masked_and_filtered() {
+    let d = Door::open_with("config-watch", &[("ORGTHREAD_DENY", "org/private")]);
+    let t = d.log_in();
+    let list = d.mcp(&t, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    assert!(
+        list.body.contains("\"config\"") && list.body.contains("\"watch\""),
+        "{}",
+        list.body
+    );
+    let r = d.call(&t, "config", json!({}));
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let all = r.to_string();
+    assert!(text_of(&r).contains("ORGTHREAD_LOGIN_HASH"), "{all}");
+    assert!(text_of(&r).contains("secret: set"), "{all}");
+    // Not the token and not the hash. The masks of the paths and the
+    // addresses have their tests in tests/config.rs and src/config.rs.
+    for secret in [t.as_str(), &password_hash(PASSWORD)] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
+    let invented = [
+        "2026-12-05 20:00:00Z\twritten\torg/notes/open.md\tchat\t-\tabc\t3\n",
+        "2026-12-05 20:01:00Z\twritten\torg/private/closed.md\tchat\t-\tabc\t3\n",
+    ]
+    .concat();
+    fs::write(&d.log, invented).unwrap();
+    let r = d.call(&t, "watch", json!({}));
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let said = text_of(&r);
+    assert!(
+        said.contains("\ndoor: remote · writes of the server only\n"),
+        "{said}"
+    );
+    assert!(said.contains("org/notes/open.md"), "{said}");
+    assert!(!r.to_string().contains("private"), "{r}");
+    assert!(!r.to_string().contains(d.root.to_str().unwrap()), "{r}");
 }
