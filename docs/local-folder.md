@@ -92,11 +92,11 @@ printf 'A first test.\n' | ~/Applications/orgthread/orgthread write ~/notes/test
 
 What you see:
 
-- `--version` names the version and the commit, such as `orgthread 0.2.7 (5405a53)`.
+- `--version` names the version and the commit, such as `orgthread 0.x.y (5405a53)`.
 - `list` shows the entries of the folder. A read-only folder gets `(read only)`, and a closed one is not shown.
 - `write` answers `written: test.md, 14 bytes`.
 - `read` prints `A first test.`
-- `watch --once` shows the write, with the title line `orgthread 0.2.7 (5405a53) · local folder`.
+- `watch --once` shows the write, with the title line `orgthread 0.x.y (5405a53) · local folder`.
 
 Then delete `test.md`.
 

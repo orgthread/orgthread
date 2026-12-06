@@ -245,7 +245,7 @@ unzip -q org.zip
 `version` gives four lines: the version and the commit, the door, the storage and the tools:
 
 ```
-orgthread 0.2.5 (abc1234)
+orgthread 0.x.y (abc1234)
 door: remote
 storage: Dropbox
 tools: read, write, patch, delete, copy, move, list, search, download, upload, zip, config, watch, version
@@ -511,7 +511,7 @@ ORGTHREAD_EMBED_URL=https://ana:pw@embed.example.com/v1?key=abc
 The text of the answer, with the groups from Sizes to Device door left out here:
 
 ```
-orgthread 0.3.9 (abc1234) · settings of ~/program/.env
+orgthread 0.x.y (abc1234) · settings of ~/program/.env
 
 Basics
   ORGTHREAD_OWNER                Ana  (.env)
@@ -544,7 +544,7 @@ All settings of this door are fine.
 The rows as data start like this:
 
 ```json
-{"tool":"config","title":"orgthread 0.3.9 (abc1234) · settings of ~/program/.env","storage":"local","rows":[{"group":"Basics","name":"ORGTHREAD_OWNER","value":"Ana","source":".env","wrong":null},...],"unused":[],"hidden":null,"warnings":[],"differs":[],"wrong":0}
+{"tool":"config","title":"orgthread 0.x.y (abc1234) · settings of ~/program/.env","storage":"local","rows":[{"group":"Basics","name":"ORGTHREAD_OWNER","value":"Ana","source":".env","wrong":null},...],"unused":[],"hidden":null,"warnings":[],"differs":[],"wrong":0}
 ```
 
 ### `watch`
@@ -558,7 +558,7 @@ From the same run, after one write of `notes/a.md` by `chat a`:
 The text of the answer:
 
 ```
-orgthread 0.3.9 (abc1234) · local folder
+orgthread 0.x.y (abc1234) · local folder
 door: local · writes of the Mac only
 now: 2026-12-05 21:10 Vienna time
 
@@ -572,7 +572,7 @@ Latest writes and refusals: 1 of 1, newest first
 The rows as data:
 
 ```json
-{"tool":"watch","title":"orgthread 0.3.9 (abc1234) · local folder","door":"door: local · writes of the Mac only","now":"2026-12-05 21:10 Vienna time","locks":[],"leftover":0,"total":1,"rows":[{"time":"2026-12-05 21:10","ago":"0 s","outcome":"written","color":"blue","size":"11","path":"notes/a.md","from":null,"who":"chat a"}],"cut":0,"problems":[]}
+{"tool":"watch","title":"orgthread 0.x.y (abc1234) · local folder","door":"door: local · writes of the Mac only","now":"2026-12-05 21:10 Vienna time","locks":[],"leftover":0,"total":1,"rows":[{"time":"2026-12-05 21:10","ago":"0 s","outcome":"written","color":"blue","size":"11","path":"notes/a.md","from":null,"who":"chat a"}],"cut":0,"problems":[]}
 ```
 
 `color` is `blue` for `written`, `patched`, `reverted`, `copied`, `moved` and `configured`, and `orange` for every other word, the same rule as the screen of `orgthread watch`.
@@ -659,7 +659,7 @@ Request:
 Reply:
 
 ```json
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"orgthread 0.2.5 (abc1234)\ndoor: local\nstorage: local folder\ntools: read, write, patch, list, version\n","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"orgthread 0.x.y (abc1234)\ndoor: local\nstorage: local folder\ntools: read, write, patch, list, version\n","type":"text"}],"isError":false}}
 ```
 
 ### `download` and `upload`
