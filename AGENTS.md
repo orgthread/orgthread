@@ -16,6 +16,8 @@ These hold for the docs, the help text, the messages and the commit messages.
 
 Not every build gets a new version. The version line also shows the commit, so that tells any two builds apart.
 
+The version lives in one place: `version` in `Cargo.toml`, and the tag that names it. The code reads it from there with `env!("CARGO_PKG_VERSION")`. Docs and examples never write a real version: they show `0.x.y`, such as `orgthread 0.x.y (abc1234)`, so a release changes no doc. A design note may name the version it was built in, as history.
+
 Raise the version in `Cargo.toml` and add a tag when a build matters to someone who runs it:
 
 - Raise the middle number, such as 0.2.0 to 0.3.0, when something that used to work now stops or works differently, or when a setting or a stored file changes in a way that needs action.
