@@ -1676,7 +1676,8 @@ mod tests {
             c.key(KeyCode::Enter, false);
             let empty = screen(&c, width, 60);
             assert!(!empty.contains('*'), "{empty}");
-            for typed in ["Z", "invented-token-of-24-sig", &"p".repeat(64)] {
+            // One sign that the screen shows nowhere else: since ORGTHREAD_ZIP_MB, Z is taken.
+            for typed in ["Q", "invented-token-of-24-sig", &"p".repeat(64)] {
                 keys(&mut c, typed);
                 let text = screen(&c, width, 60);
                 assert!(!text.contains('*'), "{text}");

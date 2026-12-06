@@ -733,9 +733,10 @@ fn only_the_remote_door_offers_download_and_upload() {
     assert!(list.body.contains("\"download\""), "{}", list.body);
     assert!(list.body.contains("\"upload\""));
     assert!(list.body.contains("Up to 1 MB"), "{}", list.body);
+    assert!(list.body.contains("\"zip\""), "{}", list.body);
     assert_eq!(
         list.body.matches("Allowed websites").count(),
-        2,
+        3,
         "{}",
         list.body
     );
@@ -760,7 +761,8 @@ fn the_remote_door_offers_meaning_only_with_an_embedder_and_a_catalog() {
     assert!(list.body.contains("\"meaning\""), "{}", list.body);
     let version = d.call(&t, "version", json!({}));
     assert!(
-        text_of(&version).contains("download, upload, meaning, catalog, config, watch, version"),
+        text_of(&version)
+            .contains("download, upload, zip, meaning, catalog, config, watch, version"),
         "{version}"
     );
     // The loop of the door builds the vectors right after its start.
@@ -860,7 +862,7 @@ fn the_version_tool_of_the_remote_door_gives_no_secret() {
     let text = text_of(&r);
     let want = format!(
         "orgthread {}\ndoor: remote\nstorage: local folder\n\
-         tools: read, write, patch, delete, copy, move, list, search, download, upload, config, watch, version\n",
+         tools: read, write, patch, delete, copy, move, list, search, download, upload, zip, config, watch, version\n",
         orgthread::VERSION
     );
     assert_eq!(text, want);
@@ -1417,4 +1419,67 @@ fn the_remote_door_gives_config_and_watch_masked_and_filtered() {
     assert!(said.contains("org/notes/open.md"), "{said}");
     assert!(!r.to_string().contains("private"), "{r}");
     assert!(!r.to_string().contains(d.root.to_str().unwrap()), "{r}");
+}
+
+#[test]
+fn the_zip_tool_gives_one_link_to_one_zip_that_works_once() {
+    let d = Door::open("zip-tool");
+    let t = d.log_in();
+    fs::write(d.file(), "# Garden\n\nWater the tomatoes at dawn.\n").unwrap();
+    fs::write(d.scan("p1.jpg"), picture(5_000)).unwrap();
+    let folder = d.root.join("org").to_str().unwrap().to_string();
+    let reply = d.call(&t, "zip", json!({"folder": &folder, "who": "chat a"}));
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let text = text_of(&reply);
+    assert!(
+        text.contains("1 file in full, 1 empty stand-in (1 a picture, a PDF or another file that is never text)"),
+        "{text}"
+    );
+    let links = links_in(text);
+    assert_eq!(links.len(), 1, "{text}");
+    // The curl line of the tool description.
+    let here = d.root.join("sandbox-zip");
+    fs::create_dir_all(&here).unwrap();
+    let url = format!("http://127.0.0.1:{}{}", d.port, links[0]);
+    let got = Command::new("curl")
+        .args(["-sS", "-o", "org.zip", &url])
+        .current_dir(&here)
+        .output()
+        .unwrap();
+    assert!(
+        got.status.success(),
+        "{}",
+        String::from_utf8_lossy(&got.stderr)
+    );
+    let bytes = fs::read(here.join("org.zip")).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut names: Vec<String> = archive
+        .file_names()
+        .map(|n| n.unwrap().to_string())
+        .collect();
+    names.sort();
+    assert!(
+        names.contains(&"org/notes/invented.md".to_string()),
+        "{names:?}"
+    );
+    assert!(names.contains(&"org/scans/p1.jpg".to_string()), "{names:?}");
+    let mut note = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("org/notes/invented.md").unwrap(),
+        &mut note,
+    )
+    .unwrap();
+    assert_eq!(note, "# Garden\n\nWater the tomatoes at dawn.\n");
+    assert_eq!(archive.by_name("org/scans/p1.jpg").unwrap().size(), 0);
+    // The link works once, and never shows in the log.
+    assert_eq!(d.bytes("GET", &links[0], "", b"").status, 404);
+    let log = fs::read_to_string(d.root.join("log")).unwrap();
+    assert!(!log.contains(links[0].trim_start_matches("/t/")), "{log}");
+    assert!(log.contains("\tzipped\t"), "{log}");
+    // A folder that does not exist gives its exit code and no link.
+    let missing = d.root.join("org/nothing").to_str().unwrap().to_string();
+    let reply = d.call(&t, "zip", json!({"folder": missing, "who": "chat a"}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(text_of(&reply).starts_with("exit code 6\n"), "{reply}");
+    assert!(links_in(text_of(&reply)).is_empty());
 }

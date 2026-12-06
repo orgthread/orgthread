@@ -5,6 +5,7 @@
 //! refusal are the ones of the command.
 
 use crate::door_log::Word;
+use crate::folder_zip;
 use crate::login::{Login, Refused};
 use crate::search;
 use crate::transfer::{self, Direction, Links, Taken};
@@ -306,9 +307,9 @@ fn caller(login: &Login, bearer: &str) -> Option<String> {
 }
 
 /// The tools a call line may name. Any other name shows as `?`.
-const TOOL_NAMES: [&str; 15] = [
+const TOOL_NAMES: [&str; 16] = [
     "read", "write", "patch", "download", "upload", "version", "delete", "copy", "move", "search",
-    "list", "meaning", "catalog", "config", "watch",
+    "list", "meaning", "catalog", "config", "watch", "zip",
 ];
 
 /// True when this door offers search by meaning: only the remote door, and
@@ -1135,7 +1136,7 @@ fn meaning_args(params: &Value) -> Result<Vec<String>, (i32, String)> {
     Ok(args)
 }
 
-fn transfer_tools() -> [Value; 2] {
+fn transfer_tools() -> [Value; 3] {
     let mb = |limit: Result<u64, String>| limit.map(transfer::megabytes).unwrap_or_default();
     let files = json!({
         "type": "array",
@@ -1181,7 +1182,86 @@ fn transfer_tools() -> [Value; 2] {
                 "required": ["files", "who"],
             },
         }),
+        json!({
+            "name": "zip",
+            "description": format!("Packs a whole folder into one zip and gives a one-time \
+                link to fetch it into your code sandbox: curl -sS -o <name>.zip '<link>', then \
+                unzip it. Each text file comes in full. Any other file, such as a picture or a \
+                PDF, comes as an empty file with its name, so a check that a file exists still \
+                finds it. Each file keeps its time of change, in UTC. Closed paths stay out. \
+                The zip may have at most {}. The answer gives the folder, the size and the \
+                link, then the counts and up to 25 empty stand-ins that are not a picture or a \
+                PDF. A link works once and must start within 5 minutes, so use it soon. Never \
+                show, store or log a link. A zip does not count as a read: to change a file \
+                after it, read the file first. {}",
+                mb(folder_zip::zip_limit()), BLOCKED),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "folder": {
+                        "type": "string",
+                        "description": "The full path of the folder. On a server, from the root of the Dropbox: /org",
+                    },
+                    "all": {
+                        "type": "boolean",
+                        "description": "true also packs the names that start with a dot",
+                    },
+                    "who": who,
+                },
+                "required": ["folder", "who"],
+            },
+        }),
     ]
+}
+
+/// One zip of a folder, made at once, and one link that hands it over. The
+/// zip waits in memory until the link is used, or for 5 minutes.
+fn zip_link(params: &Value, exe: &Path, remote: &Remote) -> Result<Value, (i32, String)> {
+    let wrong = |what: &str| (INVALID_PARAMS, format!("zip needs {what}"));
+    let arguments = &params["arguments"];
+    let who = arguments["who"]
+        .as_str()
+        .ok_or_else(|| wrong("who, as text"))?;
+    let folder = arguments["folder"]
+        .as_str()
+        .ok_or_else(|| wrong("folder, as text"))?;
+    let mut args = vec!["zip", "--who", who];
+    match &arguments["all"] {
+        Value::Null | Value::Bool(false) => {}
+        Value::Bool(true) => args.push("--all"),
+        _ => return Err(wrong("all as true or false")),
+    }
+    args.extend(["--", folder]);
+    let refused = |code: i32, reason: String| json!({"content": [{"type": "text", "text": format!("exit code {code}\n{reason}")}], "isError": true});
+    let out = match start(exe, &args, None) {
+        Ok(out) => out,
+        Err(e) => {
+            return Ok(refused(
+                exit::FAILED,
+                format!("could not start the command: {e}\n"),
+            ));
+        }
+    };
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    match out.status.code() {
+        Some(0) => {}
+        Some(code) => return Ok(refused(code, said)),
+        None => {
+            return Ok(refused(
+                exit::FAILED,
+                format!("the command was stopped\n{said}"),
+            ));
+        }
+    }
+    let size = out.stdout.len();
+    match remote.links.make_held(folder, who, out.stdout) {
+        Ok(secret) => {
+            let link = format!("{}/t/{secret}", remote.base);
+            let text = format!("{folder}  {size} bytes  {link}\n{said}");
+            Ok(json!({"content": [{"type": "text", "text": text}], "isError": false}))
+        }
+        Err(e) => Ok(refused(exit::FAILED, format!("{e}\n"))),
+    }
 }
 
 /// The answer of the claude.ai proxy when the host of this door is not on its
@@ -1303,6 +1383,12 @@ fn call(params: &Value, exe: &Path, remote: Option<&Remote>) -> Result<Value, (i
             let (who, file) = (text_of("who")?, text_of("file")?);
             let args = vec!["patch", "--who", who, "--size", size.as_str(), file];
             return Ok(result(name, start(exe, &args, Some(text.as_bytes()))));
+        }
+        Some("zip") => {
+            let Some(remote) = remote else {
+                return Err((INVALID_PARAMS, "there is no tool zip".to_string()));
+            };
+            return zip_link(params, exe, remote);
         }
         Some(tool @ ("download" | "upload")) => {
             let Some(remote) = remote else {
@@ -1729,6 +1815,10 @@ impl Drop for Running {
 /// They go out in chunks: if the command fails halfway, the last chunk never
 /// comes, and curl reports a cut-off transfer instead of a short file.
 fn send_file(stream: &mut TcpStream, link: &transfer::Link, exe: &Path) -> io::Result<()> {
+    if let Some(bytes) = &link.held {
+        // A zip, made when the link was made: its command ran already.
+        return respond(stream, "200 OK", "Content-Type: application/zip\r\n", bytes);
+    }
     let child = Command::new(exe)
         .args(["download", "--who", &link.who, &link.file])
         .stdin(Stdio::null())

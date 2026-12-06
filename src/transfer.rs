@@ -20,6 +20,10 @@ pub const START_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// the memory of the server.
 const MAX_WAITING: usize = 1000;
 
+/// At most this many links of a zip wait at one time. Each one holds its zip
+/// in memory, up to the limit of the zip, so a loop cannot fill the memory.
+pub const MAX_HELD: usize = 2;
+
 /// The largest download, in bytes: 250 MB unless the settings say otherwise.
 pub fn download_limit() -> Result<u64, String> {
     crate::settings::megabytes(DOWNLOAD_MB)
@@ -73,6 +77,9 @@ pub struct Link {
     /// The path as the chat gave it, for the command.
     pub file: String,
     pub who: String,
+    /// The bytes of a zip, made already when the link was made. A link of
+    /// download holds none: its command runs when the link starts.
+    pub held: Option<Vec<u8>>,
     made: Instant,
 }
 
@@ -102,6 +109,22 @@ fn secret() -> io::Result<String> {
 impl Links {
     /// A new link. Returns its secret, the last part of its address.
     pub fn make(&self, direction: Direction, file: &str, who: &str) -> io::Result<String> {
+        self.make_with(direction, file, who, None)
+    }
+
+    /// A new link of download that hands over `bytes`, such as a zip made
+    /// already. Returns its secret, the last part of its address.
+    pub fn make_held(&self, file: &str, who: &str, bytes: Vec<u8>) -> io::Result<String> {
+        self.make_with(Direction::Download, file, who, Some(bytes))
+    }
+
+    fn make_with(
+        &self,
+        direction: Direction,
+        file: &str,
+        who: &str,
+        held: Option<Vec<u8>>,
+    ) -> io::Result<String> {
         let secret = secret()?;
         let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
         waiting.retain(|_, link| link.made.elapsed() <= START_WITHIN);
@@ -110,10 +133,16 @@ impl Links {
                 "too many links wait already. Use them, or wait a minute",
             ));
         }
+        if held.is_some() && waiting.values().filter(|l| l.held.is_some()).count() >= MAX_HELD {
+            return Err(io::Error::other(format!(
+                "{MAX_HELD} links of a zip wait already. Use them, or wait 5 minutes"
+            )));
+        }
         let link = Link {
             direction,
             file: file.to_string(),
             who: who.to_string(),
+            held,
             made: Instant::now(),
         };
         waiting.insert(secret.clone(), link);
@@ -208,6 +237,48 @@ mod tests {
             links.take(&s, Direction::Download),
             Taken::Unknown
         ));
+    }
+
+    #[test]
+    fn a_held_link_hands_over_its_bytes_once() {
+        let links = Links::default();
+        let s = links.make_held("/org", "chat a", b"PK".to_vec()).unwrap();
+        assert!(matches!(
+            links.take(&s, Direction::Upload),
+            Taken::WrongDirection
+        ));
+        assert!(matches!(
+            links.take(&s, Direction::Download),
+            Taken::Ready(l) if l.held.as_deref() == Some(b"PK".as_slice()) && l.file == "/org"
+        ));
+        assert!(matches!(
+            links.take(&s, Direction::Download),
+            Taken::Unknown
+        ));
+    }
+
+    #[test]
+    fn at_most_two_held_links_wait_and_others_still_come() {
+        let links = Links::default();
+        let a = links.make_held("/a", "x", vec![1]).unwrap();
+        links.make_held("/b", "x", vec![2]).unwrap();
+        let third = links.make_held("/c", "x", vec![3]).unwrap_err();
+        assert!(
+            third.to_string().contains("2 links of a zip wait already"),
+            "{third}"
+        );
+        // A plain link needs no room for bytes.
+        links.make(Direction::Download, "/d.pdf", "x").unwrap();
+        // A used link makes room again.
+        assert!(matches!(
+            links.take(&a, Direction::Download),
+            Taken::Ready(_)
+        ));
+        links.make_held("/c", "x", vec![3]).unwrap();
+        // An old link makes room too.
+        links.age_all(START_WITHIN + Duration::from_secs(1));
+        links.make_held("/e", "x", vec![4]).unwrap();
+        links.make_held("/f", "x", vec![5]).unwrap();
     }
 
     #[test]

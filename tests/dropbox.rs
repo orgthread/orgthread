@@ -61,6 +61,10 @@ struct State {
     zips: u32,
     /// The next `download_zip` answers that the folder is too large to zip.
     zip_too_large: bool,
+    /// The folder of each `download_zip` call, in order.
+    zip_paths: Vec<String>,
+    /// How many `download` calls came in, by path.
+    downloaded: Vec<String>,
 }
 
 impl State {
@@ -115,6 +119,7 @@ impl State {
                 "name": parts[parts.len() - 1],
                 "path_display": key,
                 "size": file.bytes.len(),
+                "server_modified": file.modified,
                 "content_hash": fingerprint(&file.bytes),
             });
             seen.insert(key.clone(), v);
@@ -265,6 +270,7 @@ fn serve_one(mut stream: TcpStream, state: &Mutex<State>) {
     let mut s = state.lock().unwrap();
     if endpoint == "/2/files/download" {
         s.downloads += 1;
+        s.downloaded.push(path.clone());
     }
     if endpoint == "/2/files/get_metadata" {
         s.metadata_calls += 1;
@@ -297,6 +303,7 @@ fn serve_one(mut stream: TcpStream, state: &Mutex<State>) {
         }
         "/2/files/download_zip" => {
             s.zips += 1;
+            s.zip_paths.push(path.clone());
             if std::mem::take(&mut s.zip_too_large) {
                 return error(&mut stream, "too_large/..");
             }
@@ -2437,4 +2444,169 @@ fn a_new_closed_folder_on_dropbox_is_refused_before_any_call_that_writes() {
         "written: notes/private/shared/2026/11/plan.md, 5 bytes, new folders: notes/private/shared/2026, notes/private/shared/2026/11\n"
     );
     assert_eq!(f.get(deep).unwrap(), b"deep\n");
+}
+
+/// The files of a zip, by name: the bytes, and the time of change as text.
+fn unzipped(bytes: &[u8]) -> std::collections::BTreeMap<String, (Vec<u8>, String)> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut files = std::collections::BTreeMap::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        let time = file
+            .last_modified()
+            .map(|t| {
+                format!(
+                    "{}-{:02}-{:02} {:02}:{:02}",
+                    t.year(),
+                    t.month(),
+                    t.day(),
+                    t.hour(),
+                    t.minute()
+                )
+            })
+            .unwrap_or_default();
+        let name = file.name().unwrap().to_string();
+        let mut content = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut content).unwrap();
+        files.insert(name, (content, time));
+    }
+    files
+}
+
+/// Invented notes for a zip, with a closed folder, a picture and a hidden folder.
+fn zip_fake() -> Fake {
+    let f = Fake::new();
+    f.put("/org/a.md", b"# Root note\n");
+    f.put("/org/notes/x.md", b"water the tomatoes\n");
+    f.put("/org/notes/photo.png", b"\x89PNG picture bytes");
+    f.put("/org/health/h.md", b"slept well\n");
+    f.put("/org/health/sub/k.org", b"* TODO walk\n");
+    f.put("/org/pics/p.jpg", b"\xff\xd8 picture");
+    f.put("/org/private/s.md", b"secret diary\n");
+    f.put("/org/.obsidian/app.json", b"{}\n");
+    f
+}
+
+fn zip(f: &Fake, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut all = vec!["zip"];
+    all.extend(args);
+    all.extend(["--who", "chat"]);
+    f.run_with_env(&all, b"", env)
+}
+
+#[test]
+fn a_dropbox_zip_takes_clean_folders_whole_and_splits_around_a_closed_one() {
+    let f = zip_fake();
+    let deny = [("ORGTHREAD_DENY", "/org/private")];
+    let o = zip(&f, &["/org"], &deny);
+    assert_eq!(code(&o), 0, "{o:?}");
+    let files = unzipped(&o.stdout);
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "org/a.md",
+            "org/health/h.md",
+            "org/health/sub/k.org",
+            "org/notes/photo.png",
+            "org/notes/x.md",
+            "org/pics/p.jpg",
+        ]
+    );
+    assert_eq!(files["org/notes/x.md"].0, b"water the tomatoes\n");
+    assert_eq!(files["org/health/sub/k.org"].0, b"* TODO walk\n");
+    // A picture comes as an empty stand-in with its name and its time.
+    assert!(files["org/notes/photo.png"].0.is_empty());
+    assert!(files["org/pics/p.jpg"].0.is_empty());
+    assert_eq!(files["org/a.md"].1, "2026-11-07 10:00");
+    {
+        let s = f.state.lock().unwrap();
+        // /org holds the closed folder: never one zip. Its clean folders are,
+        // the folder of pictures needs no fetch, and the closed one never comes.
+        assert_eq!(s.zip_paths, ["/org/health", "/org/notes"]);
+        assert_eq!(s.downloaded, ["/org/a.md"]);
+    }
+    let summary = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        summary.contains("4 files in full, 2 empty stand-ins (2 a picture, a PDF or another file that is never text)"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("private") && !summary.contains("p.jpg"),
+        "{summary}"
+    );
+    // The log has the folder and the number of files in full.
+    let log = fs::read_to_string(f.dir.join("log")).unwrap();
+    let first: Vec<&str> = log.lines().next().unwrap().split('\t').collect();
+    assert_eq!(first[1..], ["zipped", "org", "chat", "-", "-", "4"]);
+}
+
+#[test]
+fn a_dropbox_zip_with_no_closed_path_is_one_call_and_all_adds_the_hidden_names() {
+    let f = zip_fake();
+    let o = zip(&f, &["/org/notes"], &[]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    assert_eq!(f.state.lock().unwrap().zip_paths, ["/org/notes"]);
+    let names: Vec<String> = unzipped(&o.stdout).into_keys().collect();
+    assert_eq!(names, ["notes/photo.png", "notes/x.md"]);
+    // With no closed path, /org itself is one zip, and the hidden folder stays out.
+    let o = zip(&f, &["/org"], &[]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    let files = unzipped(&o.stdout);
+    assert!(files.contains_key("org/private/s.md"));
+    assert!(!files.keys().any(|n| n.contains(".obsidian")), "{files:?}");
+    assert_eq!(f.state.lock().unwrap().zip_paths.len(), 2);
+    let o = zip(&f, &["/org", "--all"], &[]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    assert_eq!(unzipped(&o.stdout)["org/.obsidian/app.json"].0, b"{}\n");
+}
+
+#[test]
+fn a_dropbox_folder_above_the_limit_is_split_and_a_large_file_is_a_stand_in() {
+    let f = zip_fake();
+    f.put("/org/notes/big.md", &vec![b'x'; 1_200_000]);
+    let o = zip(&f, &["/org/notes"], &[("ORGTHREAD_ZIP_MB", "1")]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    let files = unzipped(&o.stdout);
+    assert!(files["notes/big.md"].0.is_empty());
+    assert_eq!(files["notes/x.md"].0, b"water the tomatoes\n");
+    {
+        let s = f.state.lock().unwrap();
+        assert!(s.zip_paths.is_empty(), "{:?}", s.zip_paths);
+        assert_eq!(s.downloaded, ["/org/notes/x.md"]);
+    }
+    let summary = String::from_utf8_lossy(&o.stderr);
+    assert!(summary.contains("1 above the limit of 1 MB"), "{summary}");
+    assert!(
+        summary.contains("big.md  empty stand-in: above the limit\n"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn when_dropbox_cannot_zip_a_folder_it_is_split() {
+    let f = zip_fake();
+    f.state.lock().unwrap().zip_too_large = true;
+    let o = zip(&f, &["/org/health"], &[]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    let files = unzipped(&o.stdout);
+    assert_eq!(files["health/h.md"].0, b"slept well\n");
+    assert_eq!(files["health/sub/k.org"].0, b"* TODO walk\n");
+    let s = f.state.lock().unwrap();
+    // The first zip failed, then the top file came alone, and the folder in it as a zip.
+    assert_eq!(s.zip_paths, ["/org/health", "/org/health/sub"]);
+    assert_eq!(s.downloaded, ["/org/health/h.md"]);
+}
+
+#[test]
+fn a_dropbox_zip_of_a_closed_folder_a_file_or_nothing_is_refused() {
+    let f = zip_fake();
+    let deny = [("ORGTHREAD_DENY", "/org/private")];
+    let o = zip(&f, &["/org/private"], &deny);
+    assert_eq!(code(&o), 2, "{o:?}");
+    assert!(o.stdout.is_empty());
+    assert_eq!(code(&zip(&f, &["/org/a.md"], &[])), 2);
+    assert_eq!(code(&zip(&f, &["/org/nothing"], &[])), 6);
+    let s = f.state.lock().unwrap();
+    assert!(s.zip_paths.is_empty() && s.downloaded.is_empty());
 }

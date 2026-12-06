@@ -46,11 +46,14 @@ The device door offers only `list`, `read` and `patch`, with no `who`, and `list
 | | `who` | The name of this chat, the same one each time |
 | `upload` | `files` | A list of 1 to 25 full paths, where the files will go. Remote server only |
 | | `who` | The name of this chat, the same one each time |
+| `zip` | `folder` | The full path of the folder. Its folders are packed too. Remote server only |
+| | `who` | The name of this chat, the same one each time |
+| | `all` | Optional: `true` also packs the names that start with a dot. The default is `false` |
 | `config` | | No fields |
 | `watch` | `max` | Optional: the most rows to show, from 1 to 200. The default is 30. A number in text works too |
 | `version` | | No fields |
 
-The fields of `read` and `write` are all required, `file` and `who` of `patch` and `delete`, `pairs` and `who` of `copy` and `move`, with `from` and `to` in each pair, `text`, `folder` and `who` of `search`, `question` and `who` of `meaning`, and `who` of `catalog`. With the local folder, `file` and each folder must lie inside `ORGTHREAD_ROOT`. With Dropbox, they start at the root of the Dropbox: `/org/a.md`, or `org/a.md` as the log and `orgthread watch` show it. Both name the same file. A list may name the root itself: `/`.
+The fields of `read` and `write` are all required, `file` and `who` of `patch` and `delete`, `pairs` and `who` of `copy` and `move`, with `from` and `to` in each pair, `text`, `folder` and `who` of `search`, `question` and `who` of `meaning`, `who` of `catalog`, and `folder` and `who` of `zip`. With the local folder, `file` and each folder must lie inside `ORGTHREAD_ROOT`. With Dropbox, they start at the root of the Dropbox: `/org/a.md`, or `org/a.md` as the log and `orgthread watch` show it. Both name the same file. A list may name the root itself: `/`.
 
 `read` gives the exact text of the file, and notes what this name read.
 
@@ -217,13 +220,35 @@ curl -sS -T p088-1.jpg '<link>'
 - An upload keeps the rules of `write`, also for new folders: a new file needs no read, and a replace needs a download or a read by the same name first. A text file may go wherever `write` may write. A file that is not text may go only to the folders that the owner allowed. It may have up to 20 MB.
 - The checks run when the tool makes the link, so that a refusal comes early, and again when the bytes arrive.
 
+`zip` packs a whole folder into one zip at once, and gives one link to it, for example to run a check of your own over every file in the code sandbox. The answer gives the folder, the size and the link on its first line, then a summary. From a run on an invented folder with two notes, a picture and a file of data:
+
+```
+/org  515 bytes  https://notes.example.com/t/LINK
+515 bytes, 2 files in full, 2 empty stand-ins (1 a picture, a PDF or another file that is never text, 1 not text). Closed paths are left out.
+notes/export.dat  empty stand-in: not text
+```
+
+```
+curl -sS -o org.zip '<link>'
+unzip -q org.zip
+```
+
+- Each text file comes in full: UTF-8 with no NUL sign, as for `write`. Any other file comes as an empty file with its name: a picture or a PDF by its name, any other file by its bytes, and a file above the limit. So a check that a file exists still finds it.
+- Each path starts with the name of the folder, so `unzip` makes that folder: `org/notes/plan.md`. Each file keeps its time of change, in UTC.
+- Closed paths stay out, as in `list`: the folder around an opened path stays closed too, so the opened path comes in only when it is zipped by its own full name. Names that start with a dot come in only with `all`.
+- The summary names up to 25 stand-ins that are not a picture or a PDF, as those can surprise. It never names a closed path.
+- The zip may have at most `ORGTHREAD_ZIP_MB`, 50 MB by default. Above it, the tool refuses with exit code 2.
+- With Dropbox, a folder that holds no closed path and fits the limit comes as one zip of Dropbox. Any other folder is split into its files and folders, so a closed file never comes into the memory of the server. A folder with only pictures and PDFs needs no fetch at all.
+- The zip waits in the memory of the server until its link is used, for at most 5 minutes. At most 2 zips wait at one time.
+- A zip does not count as a read: to change a file after it, read the file first. The log gets one line, `zipped`, with the folder and the number of files in full.
+
 `version` gives four lines: the version and the commit, the door, the storage and the tools:
 
 ```
 orgthread 0.2.5 (abc1234)
 door: remote
 storage: Dropbox
-tools: read, write, patch, delete, copy, move, list, search, download, upload, version
+tools: read, write, patch, delete, copy, move, list, search, download, upload, zip, config, watch, version
 ```
 
 - The first line is the same as `orgthread --version`. A `+` after the commit means that the build had changes not yet committed.

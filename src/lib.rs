@@ -20,6 +20,7 @@ pub mod dropbox;
 pub mod embed;
 pub mod envfile;
 pub mod fingerprint;
+pub mod folder_zip;
 pub mod history;
 pub mod list;
 pub mod live;

@@ -2,7 +2,7 @@
 
 Not ready. Do not use them on real files yet.
 
-MCP is a standard way for a chat to call tools. The program has two MCP servers, for a chat that has no shell. Both offer the same eleven tools: `read`, `write`, `patch`, `delete`, `copy`, `move`, `list`, `search`, `config`, `watch` and `version`. The remote server also offers `download` and `upload`, for files that are not text, through one-time links.
+MCP is a standard way for a chat to call tools. The program has two MCP servers, for a chat that has no shell. Both offer the same eleven tools: `read`, `write`, `patch`, `delete`, `copy`, `move`, `list`, `search`, `config`, `watch` and `version`. The remote server also offers `download` and `upload`, for files that are not text, and `zip`, for a whole folder at once, through one-time links.
 
 | Server | Start it with | For | Login |
 |---|---|---|---|
@@ -10,7 +10,7 @@ MCP is a standard way for a chat to call tools. The program has two MCP servers,
 | Remote | `orgthread serve --http <address>` | A chat in the cloud, such as claude.ai | One password |
 | Device | `orgthread serve --http <address> --device` | One app on your own devices, such as an e-reader | A token per device |
 
-Each tool call starts the command itself: `orgthread read`, `orgthread write`, `orgthread patch`, `orgthread delete`, `orgthread copy` or `orgthread move` for each pair, `orgthread list`, `orgthread search`, `orgthread download` or `orgthread upload`. So the rules, the log and the refusals are the same as in the shell. Only `version`, `config` and `watch` are answered by the server itself, as they read no file of the notes. `config` shows the settings that the door uses now, masked, and `watch` the newest rows of the log of this machine, with no file text. Neither changes anything. A chat never deals with a lock.
+Each tool call starts the command itself: `orgthread read`, `orgthread write`, `orgthread patch`, `orgthread delete`, `orgthread copy` or `orgthread move` for each pair, `orgthread list`, `orgthread search`, `orgthread download`, `orgthread upload` or `orgthread zip`. So the rules, the log and the refusals are the same as in the shell. Only `version`, `config` and `watch` are answered by the server itself, as they read no file of the notes. `config` shows the settings that the door uses now, masked, and `watch` the newest rows of the log of this machine, with no file text. Neither changes anything. A chat never deals with a lock.
 
 The tools, their refusals and examples are in [mcp-api.md](mcp-api.md).
 
@@ -104,7 +104,7 @@ With `ORGTHREAD_EMBED_URL` and `ORGTHREAD_CATALOG_FOLDER` set, the remote server
 
 ### Links for files that are not text
 
-`download` and `upload` give a link for each file, at `https://<host>/t/<secret>`. It is on the host of the public address, with no path, because a chat shows each command it runs: a link must give nothing of the secret path away. A link that was used, or never existed, gets an empty 404, as any wrong address does. The code sandbox of the chat uses it with `curl`, so the bytes go between the sandbox and this server, and never through the chat. A link works once and must start within 5 minutes, so a chat can ask for 25 links and run them one after the other. Once it starts, a transfer may take as long as it needs. The links live in memory only, so a restart ends them all. They work without a login, which is why they are short-lived, and they never go into the log.
+`download` and `upload` give a link for each file, and `zip` one link for a whole folder, at `https://<host>/t/<secret>`. It is on the host of the public address, with no path, because a chat shows each command it runs: a link must give nothing of the secret path away. A link that was used, or never existed, gets an empty 404, as any wrong address does. The code sandbox of the chat uses it with `curl`, so the bytes go between the sandbox and this server, and never through the chat. A link works once and must start within 5 minutes, so a chat can ask for 25 links and run them one after the other. Once it starts, a transfer may take as long as it needs. The links live in memory only, so a restart ends them all. They work without a login, which is why they are short-lived, and they never go into the log.
 
 The sandbox of claude.ai reaches only the hosts on its list. Add the host of the public address on claude.ai, under Settings, Capabilities, Allowed websites. For the public address `https://notes.example.com/a-long-invented-secret`, the host is `notes.example.com`: no `https://` and no path, so the secret stays out of the list. Without it, `curl` in the sandbox gets `CONNECT tunnel failed, response 403`. That answer comes from the proxy of claude.ai, not from this server, so the log of this server shows nothing.
 

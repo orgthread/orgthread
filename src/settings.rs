@@ -36,6 +36,7 @@ pub const FIXED_FOLDERS: &str = "ORGTHREAD_FIXED_FOLDERS";
 pub const DOWNLOAD_MB: &str = "ORGTHREAD_DOWNLOAD_MB";
 pub const UPLOAD_MB: &str = "ORGTHREAD_UPLOAD_MB";
 pub const SEARCH_MB: &str = "ORGTHREAD_SEARCH_MB";
+pub const ZIP_MB: &str = "ORGTHREAD_ZIP_MB";
 pub const STORAGE: &str = "ORGTHREAD_STORAGE";
 pub const DROPBOX_APP_KEY: &str = "ORGTHREAD_DROPBOX_APP_KEY";
 pub const DROPBOX_API: &str = "ORGTHREAD_DROPBOX_API";
@@ -321,7 +322,7 @@ use Group::{
 };
 
 /// Every setting, in the order of the screen.
-pub const ALL: [Setting; 50] = [
+pub const ALL: [Setting; 51] = [
     setting(
         OWNER,
         Kind::Name,
@@ -474,6 +475,15 @@ pub const ALL: [Setting; 50] = [
         Sizes,
         Shown,
         "With Dropbox, the largest zip of a search, in MB. With a local folder, the largest file that a search reads.",
+    ),
+    setting(
+        ZIP_MB,
+        Kind::Megabytes,
+        "50",
+        Both,
+        Sizes,
+        Shown,
+        "The largest zip of the tool zip, in MB. With Dropbox, also the largest zip of one folder that Dropbox gives for it.",
     ),
     setting(
         DROPBOX_API,
@@ -1489,7 +1499,7 @@ mod tests {
 
     #[test]
     fn the_list_has_each_setting_once_with_a_prefix_and_a_help_line() {
-        assert_eq!(ALL.len(), 50);
+        assert_eq!(ALL.len(), 51);
         for (i, s) in ALL.iter().enumerate() {
             assert!(s.name.starts_with(PREFIX), "{}", s.name);
             assert!(!s.help.is_empty() && !s.default.is_empty(), "{}", s.name);
@@ -1554,6 +1564,7 @@ mod tests {
                 (DOWNLOAD_MB, "shown"),
                 (UPLOAD_MB, "shown"),
                 (SEARCH_MB, "shown"),
+                (ZIP_MB, "shown"),
                 (DROPBOX_API, "masked"),
                 (DROPBOX_CONTENT, "masked"),
                 (DROPBOX_NOTIFY, "masked"),
@@ -1915,7 +1926,12 @@ mod tests {
 
     #[test]
     fn the_sizes_read_as_before() {
-        for (name, default) in [(DOWNLOAD_MB, 250), (UPLOAD_MB, 20), (SEARCH_MB, 25)] {
+        for (name, default) in [
+            (DOWNLOAD_MB, 250),
+            (UPLOAD_MB, 20),
+            (SEARCH_MB, 25),
+            (ZIP_MB, 50),
+        ] {
             let odd = [Some("abc"), Some("-1"), Some("1.5"), Some("99999999999999")];
             for value in VALUES.into_iter().chain(odd) {
                 let get = with(name, value);
@@ -1990,6 +2006,7 @@ mod tests {
         assert_eq!(megabytes_from(&none, DOWNLOAD_MB), Ok(250_000_000));
         assert_eq!(megabytes_from(&none, UPLOAD_MB), Ok(20_000_000));
         assert_eq!(megabytes_from(&none, SEARCH_MB), Ok(25_000_000));
+        assert_eq!(megabytes_from(&none, ZIP_MB), Ok(50_000_000));
     }
 
     fn checked(name: &str, value: &str) -> Result<(), String> {

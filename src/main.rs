@@ -8,6 +8,7 @@ use orgthread::door_log::{self, DoorLog};
 use orgthread::dropbox::Dropbox;
 use orgthread::embed::{Embedder, WebEmbedder};
 use orgthread::fingerprint::{Fingerprinter, fingerprint};
+use orgthread::folder_zip;
 use orgthread::list::{self, Options, Target};
 use orgthread::live::{DropboxFeed, Feed, Live, PollFeed, Setup};
 use orgthread::log;
@@ -51,6 +52,8 @@ For an agent:
   orgthread download <file> --who <name> --to <copy>
                                                  any file, also not text, as exact bytes
   orgthread upload <file> --who <name>           < any file, with the rules of write
+  orgthread zip <folder> --who <name> > <copy>   one zip of a folder: text files in full,
+                                                 other files as empty stand-ins
   orgthread delete <file> --who <name>           one file, only the version this name saw
   orgthread copy <file> <new> --who <name>       one file to a new name, never over a file
   orgthread move <file> <new> --who <name>       one file to a new name, also a rename, never over a file
@@ -63,7 +66,7 @@ For a chat with no shell:
 
   orgthread serve                                the same read, write, patch, delete, copy, move, list and search, as MCP tools,
                                                  and version: the build, the door, the storage, the tools
-  orgthread serve --http <address>               also download and upload, through one-time links
+  orgthread serve --http <address>               also download, upload and zip, through one-time links
 
 For a device, such as an e-reader, through a door of its own:
 
@@ -154,6 +157,19 @@ folders of ORGTHREAD_BINARY_ALLOW. With --check, either one only checks the
 rules and the size, and moves nothing. upload --expect <fingerprint> replaces
 only that version, and upload --new only makes a new file, in place of the
 version this name read.
+
+zip sends one zip of a folder to its output, never to a terminal. Each text
+file comes in full. Any other file, such as a picture or a PDF, and a file
+above the limit, comes as an empty file with its name, so a check that a file
+exists still finds it. Each file keeps its time of change, in UTC. Closed paths
+stay out. --all also packs the names that start with a dot. The zip may have at
+most ORGTHREAD_ZIP_MB, 50 by default, or it is refused, code 2. With Dropbox,
+a folder that holds no closed path and fits the limit comes as one zip of
+Dropbox. Any other folder is split into its folders and files, so a closed file
+never comes into memory. The summary goes to the error output: the counts, and
+up to 25 stand-ins that are not a picture or a PDF. The log line, zipped, names
+the folder and the number of files in full. A zip does not count as a read: to
+change a file after it, read the file first.
 
 delete removes one file, never a folder, and only in the folders of
 ORGTHREAD_DELETE_ALLOW. It needs the fingerprint of the version to delete: the
@@ -287,6 +303,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         Some("catalog") => cmd_catalog(&args[1..]),
         Some("download") => cmd_download(&args[1..]),
         Some("upload") => cmd_upload(&args[1..]),
+        Some("zip") => cmd_zip(&args[1..]),
         Some("delete") => cmd_delete(&args[1..]),
         Some("copy") => cmd_copy(&args[1..]),
         Some("move") => cmd_move(&args[1..]),
@@ -1906,6 +1923,76 @@ fn cmd_download(args: &[String]) -> Result<i32, String> {
     }
     let now = log::utc_now();
     let line = log::line(&[&now, "downloaded", &path, &who, "", &print, &size]);
+    if let Err(e) = log::append(&settings.log, &line) {
+        say(format!(
+            "the log line failed, {}: {e}. The line: {line}",
+            settings.log.display()
+        ));
+        return Ok(exit::NOT_LOGGED);
+    }
+    Ok(0)
+}
+
+/// One zip of a folder, to the output. The summary goes to the error output, so
+/// that a person who sends the zip to a file still sees it.
+fn cmd_zip(args: &[String]) -> Result<i32, String> {
+    let mut words = Vec::new();
+    let mut who = None;
+    let mut all = false;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--" => words.extend(rest.by_ref().cloned()),
+            "--who" => who = Some(rest.next().ok_or("--who needs a name")?.clone()),
+            "--all" => all = true,
+            other if other.starts_with("--") => return Err(format!("there is no option {other}")),
+            other => words.push(other.to_string()),
+        }
+    }
+    let [folder] =
+        <[String; 1]>::try_from(words).map_err(|_| "zip needs one folder".to_string())?;
+    if folder.is_empty() {
+        return Err("zip needs a folder".into());
+    }
+    let who = checked_who(who)?;
+    let settings = Settings::load()?;
+    let path = match settings.folder_of(&folder) {
+        Ok(path) => path,
+        Err((code, reason)) => {
+            say(reason);
+            return Ok(code);
+        }
+    };
+    let named = if path.is_empty() { "/" } else { path.as_str() };
+    settings.limits(named, false)?;
+    if io::stdout().is_terminal() {
+        return Err("zip gives bytes, not text for a terminal: add > <copy>.zip".into());
+    }
+    let options = folder_zip::Options {
+        all,
+        limit: folder_zip::zip_limit()?,
+        whole_folders: settings.dropbox,
+    };
+    let storage = settings.storage()?;
+    let limits = |path: &str, writing: bool| settings.limits(path, writing);
+    let deny = settings::deny();
+    let holds_closed = |folder: &str| search::holds_closed(folder, &deny).is_some();
+    let packed = match folder_zip::pack(storage.as_ref(), &path, &options, &limits, &holds_closed) {
+        Ok(packed) => packed,
+        Err((code, reason)) => {
+            say(reason);
+            return Ok(code);
+        }
+    };
+    let mut out = io::stdout();
+    if let Err(e) = out.write_all(&packed.zip).and_then(|()| out.flush()) {
+        say(format!("could not hand over the zip: {e}"));
+        return Ok(exit::FAILED);
+    }
+    eprint!("{}", packed.summary(options.limit));
+    let now = log::utc_now();
+    let full = packed.full.to_string();
+    let line = log::line(&[&now, "zipped", named, &who, "", "", &full]);
     if let Err(e) = log::append(&settings.log, &line) {
         say(format!(
             "the log line failed, {}: {e}. The line: {line}",

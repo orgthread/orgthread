@@ -82,6 +82,7 @@ The list holds all settings, of both doors. The doors: `local folder` is the doo
 | `ORGTHREAD_DOWNLOAD_MB` | The largest download, in MB of 1,000,000 bytes. | a whole number | 250 | both | shown |
 | `ORGTHREAD_UPLOAD_MB` | The largest upload, in MB of 1,000,000 bytes. | a whole number | 20 | both | shown |
 | `ORGTHREAD_SEARCH_MB` | With Dropbox, the largest zip of a search, in MB. With a local folder, the largest file that a search reads. | a whole number | 25 | both | shown |
+| `ORGTHREAD_ZIP_MB` | The largest zip of the tool zip, in MB. With Dropbox, also the largest zip of one folder that Dropbox gives for it. | a whole number | 50 | both | shown |
 
 ### Dropbox
 
