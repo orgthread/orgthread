@@ -301,3 +301,46 @@ fn the_local_server_offers_no_zip_tool() {
     assert!(lines[1].contains("there is no tool zip"), "{out}");
     assert!(p.log().is_empty());
 }
+
+#[test]
+fn an_empty_folder_comes_as_a_folder_entry() {
+    // Bug of 2026-12-06: /org/.backup was empty and /org/.locks held only an
+    // empty .claude/, so neither came into the zip, and the org doctor said
+    // that both were missing.
+    let p = Place::new();
+    fs::create_dir_all(p.root.join("org/.backup")).unwrap();
+    fs::create_dir_all(p.root.join("org/.locks/.claude")).unwrap();
+    fs::create_dir_all(p.root.join("org/empty/inner")).unwrap();
+    let o = p.zip("org", &["--all"], &[]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    let files = unzipped(&o.stdout);
+    for folder in ["org/.backup/", "org/.locks/.claude/", "org/empty/inner/"] {
+        assert!(
+            files.contains_key(folder),
+            "{folder} is missing: {:?}",
+            files.keys()
+        );
+        assert!(files[folder].is_empty());
+    }
+    // Only the deepest empty folder gets an entry, and a folder with a file gets none.
+    assert!(!files.contains_key("org/empty/"), "{:?}", files.keys());
+    assert!(!files.contains_key("org/notes/"), "{:?}", files.keys());
+    // The files still come as before.
+    assert_eq!(files["org/a.md"], b"# Root note\n");
+}
+
+#[test]
+fn an_empty_hidden_folder_stays_out_without_all() {
+    let p = Place::new();
+    fs::create_dir_all(p.root.join("org/.backup")).unwrap();
+    fs::create_dir_all(p.root.join("org/empty")).unwrap();
+    let o = p.zip("org", &[], &[]);
+    assert_eq!(code(&o), 0, "{}", said(&o));
+    let files = unzipped(&o.stdout);
+    assert!(
+        !files.keys().any(|k| k.contains(".backup")),
+        "{:?}",
+        files.keys()
+    );
+    assert!(files.contains_key("org/empty/"), "{:?}", files.keys());
+}

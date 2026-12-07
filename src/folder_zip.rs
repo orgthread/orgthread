@@ -361,6 +361,8 @@ pub fn pack(
             ));
         }
     }
+    let empty = empty_folders(storage, path, &keep, &files)
+        .map_err(|e| (exit::FAILED, format!("could not walk {}: {e}", named(path))))?;
     let mut stand_ins: BTreeMap<String, Why> = BTreeMap::new();
     let mut wanted = BTreeSet::new();
     let mut spelled = BTreeMap::new();
@@ -408,12 +410,43 @@ pub fn pack(
         };
         stand_ins.insert(inside.clone(), why);
     }
-    let zip = write_zip(path, &packer.files, &packer.texts, options.limit)?;
+    let zip = write_zip(path, &packer.files, &packer.texts, &empty, options.limit)?;
     Ok(Packed {
         zip,
         full: packer.texts.len(),
         stand_ins: stand_ins.into_iter().collect(),
     })
+}
+
+/// The folders under `path` that hold no file the walk kept, at any depth, and
+/// no such folder either: the deepest empty ones. A zip holds only files, so
+/// without an entry of its own an empty folder would be missing after unzip,
+/// as `/org/.backup` was on 2026-12-06. A folder entry makes its parents too.
+/// A storage that cannot list names gives none.
+fn empty_folders(
+    storage: &dyn Storage,
+    path: &str,
+    keep: &dyn Fn(&str, bool) -> bool,
+    files: &BTreeMap<String, Entry>,
+) -> io::Result<BTreeSet<String>> {
+    let mut folders = BTreeSet::new();
+    let walked = storage.names(path, keep, &mut |inside, is_dir| {
+        if is_dir {
+            folders.insert(inside.to_string());
+        }
+    });
+    match walked {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(BTreeSet::new()),
+        Err(e) => return Err(e),
+    }
+    let holds_file = |folder: &str| files.keys().any(|f| lies_in(f, folder));
+    let holds_folder = |folder: &str| folders.iter().any(|f| lies_in(f, folder));
+    Ok(folders
+        .iter()
+        .filter(|f| !holds_file(f) && !holds_folder(f))
+        .cloned()
+        .collect())
 }
 
 /// The zip itself, in memory. Each path starts with the name of the packed
@@ -423,6 +456,7 @@ fn write_zip(
     path: &str,
     files: &BTreeMap<String, Entry>,
     texts: &BTreeMap<String, Vec<u8>>,
+    empty: &BTreeSet<String>,
     limit: u64,
 ) -> Result<Vec<u8>, (i32, String)> {
     let top = path.rsplit('/').next().unwrap_or(path);
@@ -460,6 +494,12 @@ fn write_zip(
         if writer.get_ref().map_or(0, |c| c.get_ref().len()) as u64 > limit {
             return Err(too_large());
         }
+    }
+    for inside in empty {
+        let options = zip::write::SimpleFileOptions::default();
+        writer
+            .add_directory(format!("{}/", join(top, inside)), options)
+            .map_err(broken)?;
     }
     let zip = writer.finish().map_err(broken)?.into_inner();
     if zip.len() as u64 > limit {
