@@ -351,15 +351,22 @@ fn the_door_needs_its_settings() {
 
 /// The program with the settings a door needs, on an address.
 fn serve_at(address: &str, anywhere: Option<&str>) -> Child {
+    // A folder of its own, so the test needs no Dropbox folder on the machine
+    // and never writes beside a real one.
+    let root = std::env::temp_dir().join(format!("orgthread-address-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("org")).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_orgthread"));
     command
         .args(["serve", "--http", address])
         .env("ORGTHREAD_PUBLIC_URL", BASE)
         .env("ORGTHREAD_LOGIN_HASH", password_hash(PASSWORD))
-        .env(
-            "ORGTHREAD_LOGINS",
-            std::env::temp_dir().join(format!("orgthread-address-{}", std::process::id())),
-        )
+        .env("ORGTHREAD_ROOT", &root)
+        .env("ORGTHREAD_LOCK_DIR", root.join("org/.locks"))
+        .env("ORGTHREAD_LOG", root.join("log"))
+        .env("ORGTHREAD_READS", root.join("reads"))
+        .env("ORGTHREAD_VERSIONS", root.join("versions"))
+        .env("ORGTHREAD_LOGINS", root.join("logins.json"))
+        .env("ORGTHREAD_MEANING_DB", root.join("meaning.sqlite"))
         .env_remove("ORGTHREAD_LISTEN_ANYWHERE")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
