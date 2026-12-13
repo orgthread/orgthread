@@ -2182,7 +2182,16 @@ fn cmd_delete(args: &[String]) -> Result<i32, String> {
     let logged = log::append(&settings.log, &line);
     let text = delete::message(&path, &who, &report.outcome);
     match report.outcome {
-        delete::Outcome::Deleted { .. } => println!("{text}"),
+        delete::Outcome::Deleted { .. } => {
+            println!("{text}");
+            // The file is gone by this name's own delete: its note goes too, so
+            // a new file under the same name is not "gone since you read it".
+            if let Err(e) = reads.forget(&who, &path) {
+                say(format!(
+                    "could not clear the note of this delete, so a new {path} by {who} may be refused: {e}"
+                ));
+            }
+        }
         _ => say(text),
     }
     if let Some(old) = &report.took_over {
