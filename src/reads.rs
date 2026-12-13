@@ -74,6 +74,15 @@ impl Reads {
         }
     }
 
+    /// Removes the note of a file that this name deleted itself. The name can
+    /// then make a new file under the same name. No note is fine.
+    pub fn forget(&self, who: &str, path: &str) -> io::Result<()> {
+        match fs::remove_file(self.note(who, path)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Removes old notes. A failure here changes nothing for the agent.
     pub fn tidy(&self) {
         let Ok(dir) = fs::read_dir(&self.dir) else {

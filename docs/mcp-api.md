@@ -158,6 +158,7 @@ A list notes nothing, so it needs no `who`.
 - It never removes a folder. One file per call.
 - It works only in the folders that the owner opened for deletes, with `ORGTHREAD_DELETE_ALLOW`. With that setting empty, the default, every delete is refused with code 2. The other limits still count: a closed or read-only path is refused too. In a folder that a rule with `!` opens, `ORGTHREAD_DELETE_ALLOW` must hold that folder as well.
 - There is a way back. The local door keeps the last version beside the program, as for every write. With Dropbox, the file stays in its Deleted files, and the answer and the log line give its rev.
+- After a delete, the name that deleted the file can make a new file under the same name, with `write` or `upload`, as for any new file. Another name that read the file before the delete is refused with code 6, as the file is gone since its read.
 - With Dropbox, a read notes the rev of the file next to its fingerprint. The delete is then one web call, and Dropbox checks the version at the same moment as it deletes. With `expect` and no read, the server first looks up the rev.
 
 A delete answers like this, on a local door:

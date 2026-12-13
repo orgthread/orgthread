@@ -286,3 +286,60 @@ fn an_empty_expect_is_wrong_use_and_logs_nothing() {
     assert!(p.file().exists());
     assert_eq!(fs::read_dir(p.root.join("org/.locks")).unwrap().count(), 0);
 }
+
+/// A `write` of the whole text by one name, with the settings of the place.
+fn write(p: &Place, who: &str, text: &str) -> Output {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_orgthread"))
+        .args(["write", &p.f(), "--who", who])
+        .env("ORGTHREAD_ROOT", &p.root)
+        .env("ORGTHREAD_LOCK_DIR", p.root.join("org/.locks"))
+        .env("ORGTHREAD_LOG", p.root.join("log/writes.log"))
+        .env(
+            "ORGTHREAD_READS",
+            p.root.with_extension("outside").join("reads"),
+        )
+        .env("ORGTHREAD_VERSIONS", p.versions())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Bug of 2026-12-13: the note of the deleted file stayed for 30 days, so a
+/// new file under the same name was refused with exit code 6 ("gone since you
+/// read it"). A task that makes the same name again each week stopped there.
+#[test]
+fn after_its_own_delete_a_name_can_make_the_same_file_again() {
+    let p = Place::new();
+    fs::write(p.file(), "the copy of last week\n").unwrap();
+    p.read("night");
+    assert_eq!(code(&p.delete("night")), 0);
+    let o = write(&p, "night", "the copy of this week\n");
+    assert_eq!(code(&o), 0, "{o:?}");
+    assert_eq!(
+        fs::read_to_string(p.file()).unwrap(),
+        "the copy of this week\n"
+    );
+}
+
+/// The note of another name stays: its file is gone since it read it.
+#[test]
+fn the_delete_by_one_name_keeps_the_note_of_another_name() {
+    let p = Place::new();
+    fs::write(p.file(), "text\n").unwrap();
+    p.read("night");
+    p.read("chat");
+    assert_eq!(code(&p.delete("night")), 0);
+    let o = write(&p, "chat", "new text\n");
+    assert_eq!(code(&o), 6, "{o:?}");
+    assert!(!p.file().exists());
+}
